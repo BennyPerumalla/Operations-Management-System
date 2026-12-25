@@ -1785,7 +1785,7 @@ summary {
     display: inline-flex;
   }
   .stats {
-    grid-template-columns: repeat(auto-fit, minmax(118px, 1fr));
+    grid-template-columns: repeat(7, auto);
   }
   .lab {
     grid-template-columns: 240px minmax(0, 1fr);
@@ -1819,6 +1819,11 @@ summary {
 @media (max-width: 900px) {
   :root {
     --header: 84px;
+  }
+  /* Wrap rather than cut: operators read the AWB out over the phone. */
+  .personName h2,
+  .personName > div {
+    white-space: normal;
   }
   .top {
     flex-wrap: wrap;

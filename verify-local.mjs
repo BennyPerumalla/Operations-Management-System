@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { api } from './server/api.ts';
 import { localStore } from './sqlite.mjs';
 import { processDue } from './server/reminders.mjs';
+import { nextWorkday } from './domain/samples.ts';
 
 const folder = mkdtempSync(join(tmpdir(), 'relay-check-'));
 const file = join(folder, 'test.sqlite');
@@ -25,7 +26,7 @@ try {
   const { key } = await post('demo', { empty: true });
   const c = await post('eval/conversations', { awb: 'SIM1001', tms_api_key: key });
   const path = 'eval/conversations/' + c.conversation_id + '/messages';
-  await post(path, { text: 'Kal subah' });
+  await post(path, { text: nextWorkday('Kal subah', Date.now()) });
   await post(path, { text: 'Subah nahi, shaam ko' });
   db.close();
   db = localStore(file);

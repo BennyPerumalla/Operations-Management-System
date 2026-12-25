@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
@@ -7,6 +7,10 @@ import { begin, turn, takeover, remind, verified } from '../domain/agent.ts';
 import { origin, seed } from '../domain/samples.ts';
 import { defaults, metrics } from '../domain/model.ts';
 import { readWithBackoff, pages } from '../server/store.ts';
+
+// "Tomorrow" is refused when it is a Sunday, so these conversations need a fixed weekday.
+// Monday 21 December 2026, noon IST. console.test.mjs covers every day of the week.
+mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 11, 21, 6, 30) });
 
 // D1's prepared statement surface, backed by a real SQLite memory database.
 function fixture() {

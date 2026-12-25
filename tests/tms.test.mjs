@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
@@ -9,6 +9,10 @@ import { priorityScore, anonymizeToRegression } from '../domain/intelligence.ts'
 import { begin } from '../domain/agent.ts';
 import { defaults } from '../domain/model.ts';
 import { origin } from '../domain/samples.ts';
+
+// "Tomorrow" is refused when it is a Sunday, so these conversations need a fixed weekday.
+// Monday 21 December 2026, noon IST. console.test.mjs covers every day of the week.
+mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 11, 21, 6, 30) });
 
 function memoryDb() {
   const sql = new DatabaseSync(':memory:');

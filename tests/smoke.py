@@ -1,6 +1,7 @@
 """Smoke test against a running Relay NDR Rescue URL."""
 import json
 import sys
+from datetime import datetime, timedelta, timezone
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
@@ -29,7 +30,10 @@ if __name__ == '__main__':
     start = request('eval/conversations', {'awb': 'SIM1001', 'tms_api_key': key})
     assert set(start) == {'conversation_id', 'messages'} and start['messages'][0]['text']
     path = 'eval/conversations/' + start['conversation_id'] + '/messages'
-    for text in ['Kal subah', 'Subah nahi, shaam ko', 'Haan', 'Haan']:
+    # There are no Sunday deliveries, so ask for the day after when tomorrow (IST) is one.
+    tomorrow = datetime.now(timezone(timedelta(hours=5, minutes=30))) + timedelta(days=1)
+    first = 'Parso subah' if tomorrow.weekday() == 6 else 'Kal subah'
+    for text in [first, 'Subah nahi, shaam ko', 'Haan', 'Haan']:
         reply = request(path, {'text': text})
         assert set(reply) == {'messages'}
     inbox = request('inbox', {}, key)['cases']
