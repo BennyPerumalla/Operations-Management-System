@@ -24,21 +24,29 @@
 }
 
 /* Relay console.
-   Structure is ink, white and 1px hairlines. Colour is reserved for case status, so any
-   colour on screen means something. The seven status tones are the only palette. */
+   "Obsidian & Signal Indigo": slate ink, white and 1px hairlines, with indigo for the brand,
+   the current selection and the main action. Every other colour is a case status. */
 :root {
-  --bg: #eceff1;
+  --bg: #f8fafc;
   --surface: #ffffff;
-  --sunken: #f5f7f8;
-  --hover: #eef2f4;
-  --selected: #e3e9ed;
+  --sunken: #f8fafc;
+  --hover: #f1f5f9;
+  --selected: #eef2ff;
 
-  --fg: #11181d;
-  --fg-secondary: #35424b;
-  --muted: #55636d;
-  --line: #d5dbdf;
-  --line-strong: #a9b4bb;
-  --focus: #0b63ce;
+  --fg: #0f172a;
+  --fg-secondary: #334155;
+  --muted: #526077;
+  --line: #e2e8f0;
+  --line-strong: #94a3b8;
+  --focus: #4f46e5;
+
+  --brand: #4f46e5;
+  --brand-hover: #4338ca;
+  --brand-line: #c7d2fe;
+  --top: #0b0f19;
+  --top-line: #1e293b;
+  --top-text: #cbd5e1;
+  --top-active: #818cf8;
 
   --rescued: #0a5c3a;
   --rescued-bg: #e0f2e8;
@@ -46,21 +54,21 @@
   --review: #853c00;
   --review-bg: #fdecd9;
   --review-line: #e5aa70;
-  --takeover: #4a2899;
-  --takeover-bg: #ebe5fa;
-  --takeover-line: #b09fe2;
-  --optout: #2c3840;
-  --optout-bg: #d9dfe3;
-  --optout-line: #98a5ae;
+  --takeover: #7e22ce;
+  --takeover-bg: #f3e8ff;
+  --takeover-line: #d8b4fe;
+  --optout: #1e293b;
+  --optout-bg: #e2e8f0;
+  --optout-line: #94a3b8;
   --rto: #981b1b;
   --rto-bg: #fbe4e3;
   --rto-line: #e4a09c;
   --live: #164a8a;
   --live-bg: #e3edf9;
   --live-line: #98badf;
-  --idle: #4a5862;
-  --idle-bg: #f1f4f5;
-  --idle-line: #c6ced3;
+  --idle: #475569;
+  --idle-bg: #f1f5f9;
+  --idle-line: #cbd5e1;
 
   --r: 3px;
   --pad: 16px;
@@ -207,12 +215,12 @@ button:disabled {
   border-color: var(--fg-secondary);
 }
 .primary {
-  background: var(--fg);
-  border-color: var(--fg);
+  background: var(--brand);
+  border-color: var(--brand);
   color: #fff;
 }
 .primary:hover:not(:disabled) {
-  background: var(--fg-secondary);
+  background: var(--brand-hover);
 }
 .primary kbd {
   color: #fff;
@@ -337,7 +345,7 @@ select {
 }
 .segmented .on,
 .tabs .on {
-  background: var(--fg);
+  background: var(--brand);
   color: #fff;
 }
 .segmented :focus-visible,
@@ -403,7 +411,9 @@ select {
   gap: 20px;
   min-height: var(--header);
   padding: 0 var(--pad);
-  background: var(--fg);
+  background: var(--top);
+  /* A shadow, not a border, so the bar keeps its height. */
+  box-shadow: inset 0 -1px var(--top-line);
   color: #fff;
 }
 .top :focus-visible {
@@ -414,13 +424,17 @@ select {
   font-size: 15px;
   font-weight: 700;
 }
+.brand > svg {
+  width: 22px;
+  height: 22px;
+}
 nav {
   display: flex;
   align-self: stretch;
 }
 nav button {
   padding: 0 12px;
-  color: #c3ccd2;
+  color: var(--top-text);
   border-bottom: 2px solid transparent;
   border-top: 2px solid transparent;
 }
@@ -429,7 +443,7 @@ nav button:hover {
 }
 nav .current {
   color: #fff;
-  border-bottom-color: #fff;
+  border-bottom-color: var(--top-active);
 }
 .navBadge {
   padding: 0 5px;
@@ -446,10 +460,10 @@ nav .current {
   margin-left: auto;
 }
 .utility .icon {
-  color: #c3ccd2;
+  color: var(--top-text);
 }
 .utility .icon:hover {
-  background: #2a353c;
+  background: var(--top-line);
   color: #fff;
 }
 .linkState {
@@ -457,7 +471,7 @@ nav .current {
   align-items: center;
   gap: 5px;
   font-size: 12px;
-  color: #c3ccd2;
+  color: var(--top-text);
   white-space: nowrap;
 }
 .linkState.down {
@@ -467,13 +481,13 @@ nav .current {
 .modePill {
   min-height: 28px;
   padding: 0 10px;
-  border: 1px solid #5f6d76;
+  border: 1px solid #64748b;
   border-radius: var(--r);
   background: none;
   color: #fff;
 }
 .modePill:hover {
-  background: #2a353c;
+  background: var(--top-line);
 }
 .modePill.live {
   border-color: #6fc79a;
@@ -689,7 +703,7 @@ nav .current {
 }
 .case.selected {
   background: var(--selected);
-  border-left-color: var(--fg);
+  border-left-color: var(--brand);
 }
 .case:focus-visible {
   outline-offset: -2px;
@@ -765,7 +779,7 @@ nav .current {
   border-color: var(--takeover);
 }
 .takeoverBtn:hover:not(:disabled) {
-  background: #38207a;
+  background: #6b21a8;
 }
 .stateLine {
   display: flex;
@@ -829,7 +843,7 @@ nav .current {
 }
 .customer .bubble {
   background: var(--selected);
-  border-color: var(--line-strong);
+  border-color: var(--brand-line);
 }
 .operator .bubble {
   background: var(--takeover-bg);
@@ -1105,12 +1119,12 @@ nav .current {
   border-radius: var(--r);
   background: var(--fg);
   color: #fff;
-  box-shadow: 0 6px 20px rgb(17 24 29 / 0.28);
+  box-shadow: 0 6px 20px rgb(11 15 25 / 0.28);
 }
 .toast button {
   margin-left: 6px;
   padding: 2px 8px;
-  border: 1px solid #c3ccd2;
+  border: 1px solid var(--top-text);
   border-radius: var(--r);
 }
 .empty {
@@ -1192,7 +1206,7 @@ dialog[open] {
   display: flex;
 }
 dialog::backdrop {
-  background: rgb(17 24 29 / 0.5);
+  background: rgb(11 15 25 / 0.5);
 }
 .modal {
   flex: 1;
@@ -1399,7 +1413,7 @@ tr:last-child td {
 }
 .sliderField input {
   width: 100%;
-  accent-color: var(--fg);
+  accent-color: var(--brand);
 }
 .unitBench {
   display: flex;
@@ -1483,7 +1497,7 @@ tr:last-child td {
 .scenario.selected,
 .brandItem.selected {
   background: var(--selected);
-  border-left-color: var(--fg);
+  border-left-color: var(--brand);
   font-weight: 600;
 }
 .labmain {
@@ -1603,7 +1617,7 @@ tr:last-child td {
   width: 14px;
   height: 14px;
   margin: 0;
-  accent-color: var(--fg);
+  accent-color: var(--brand);
 }
 .check:has(:checked) {
   border-color: var(--fg);
@@ -1779,7 +1793,7 @@ summary {
     inset: 0 0 0 auto;
     z-index: 10;
     width: min(100%, 340px);
-    box-shadow: -8px 0 24px rgb(17 24 29 / 0.2);
+    box-shadow: -8px 0 24px rgb(11 15 25 / 0.2);
   }
   .mobileOnly {
     display: inline-flex;

@@ -1,0 +1,12 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "relay",
+      "runtimeExecutable": "fnm",
+      "runtimeArgs": ["exec", "--using=22", "node", "--env-file-if-exists=.env", "main.mjs"],
+      "port": 3000,
+      "url": "http://127.0.0.1:3000"
+    }
+  ]
+}

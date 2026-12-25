@@ -482,7 +482,16 @@ export default function Home() {
     <>
       <header className="top">
         <button type="button" className="brand" aria-label="Relay home" onClick={() => navigate(0)}>
-          <img src="/favicon.svg" alt="" width={22} height={22} />
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden>
+            <rect width="24" height="24" rx="6" fill="#4F46E5" />
+            <path
+              d="M7.5 17.5v-11H13l3.2 3.2-3.8 3.6 4.3 4.2"
+              stroke="#fff"
+              strokeWidth="2.2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
           Relay
         </button>
         <nav aria-label="Main">
