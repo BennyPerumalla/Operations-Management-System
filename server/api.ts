@@ -1,5 +1,13 @@
 import { z } from 'zod';
-import { begin, turn, takeover, verified, type PinVerdict } from '../domain/agent.ts';
+import {
+  begin,
+  turn,
+  takeover,
+  resolveCase,
+  reopenCase,
+  verified,
+  type PinVerdict,
+} from '../domain/agent.ts';
 import { mask, blocked, abusive, yes, stop, clean, extractAddress, classify } from '../domain/intent.ts';
 import { classifyWithLlm, isLlmConfigured } from '../domain/llm.ts';
 import { anonymizeToRegression, priorityScore, type RegressionCase } from '../domain/intelligence.ts';
@@ -14,11 +22,12 @@ import {
   actions,
   reasons,
   isoDate,
+  offlinePin,
   type Rules,
   type Shipment,
 } from '../domain/model.ts';
-import { origin, catalog } from '../domain/samples.ts';
-import { Store, decode, pages, Problem, readWithBackoff } from './store.ts';
+import { origin, catalog, nextWorkday } from '../domain/samples.ts';
+import { Store, decode, pages, Problem, readWithBackoff, applyRemote } from './store.ts';
 import {
   TmsClient,
   DEFAULT_TMS_BASE_URL,
@@ -114,6 +123,27 @@ async function ingestTmsNdr(
   return { s: row ? decode(row) : s, created: true };
 }
 
+// Opt-out must reach the TMS. If the first response is lost, read back before one same-key retry.
+async function pushOptOut(client: TmsClient, s: Shipment) {
+  const key = `${s.id}.optout`;
+  try {
+    await client.optOut(s.awb, key);
+  } catch (first) {
+    try {
+      if (!(await client.getShipment(s.awb)).opted_out) await client.optOut(s.awb, key);
+    } catch {
+      log(
+        s,
+        Date.now(),
+        'TMS opt-out retry needed',
+        first instanceof Error ? first.message.slice(0, 60) : 'Network error',
+      );
+      return;
+    }
+  }
+  log(s, Date.now(), 'TMS opt-out confirmed', 'No further messages');
+}
+
 async function resolvePinVerdict(
   text: string,
   s: Shipment,
@@ -187,19 +217,7 @@ async function send(
     // Enforce cross-shipment opt-out + real TMS opt-out immediately when customer says STOP.
     if (s.optedOut && stop(clean(text))) {
       await store.recordOptOut(row.tenant, s.awb, s.phoneHash);
-      if (tmsClient) {
-        try {
-          await tmsClient.optOut(s.awb, `${s.id}.optout`);
-          log(s, Date.now(), 'TMS opt-out confirmed', 'No further messages');
-        } catch (err) {
-          log(
-            s,
-            Date.now(),
-            'TMS opt-out retry needed',
-            err instanceof Error ? err.message.slice(0, 60) : 'Network error',
-          );
-        }
-      }
+      if (tmsClient) await pushOptOut(tmsClient, s);
     }
 
     try {
@@ -229,7 +247,7 @@ async function replay(store: Store, tenant: string, which: z.infer<typeof scenar
   await store.insert(tenant, base).run();
   const submit = async (t: string, fault?: 'lost' | 'wrong') =>
     send(store, base.id, t, tenant, undefined, fault);
-  await submit('Kal subah');
+  await submit(nextWorkday('Kal subah'));
   if (['change', 'lost', 'wrong'].includes(which)) await submit('Subah nahi, shaam ko');
   if (which === 'takeover') {
     const row = await store.row(base.id, tenant);
@@ -373,6 +391,8 @@ async function evaluation(store: Store, path: string, body: unknown) {
 }
 
 export async function api(request: Request, env: { DB: D1Database; ENABLE_EVAL_API?: string }) {
+  // Evaluation routes keep their exact documented error body.
+  const isEval = new URL(request.url).pathname.startsWith('/api/eval/');
   try {
     if (request.method === 'OPTIONS') return json({}, 204);
     const path = new URL(request.url).pathname;
@@ -535,6 +555,7 @@ export async function api(request: Request, env: { DB: D1Database; ENABLE_EVAL_A
             rate_limit: client.getRateLimitStatus(),
             latency_ms: Date.now() - startedAt,
             error: mask(messageText),
+            code: err instanceof Problem ? err.kind : undefined,
           },
           httpStatus,
         );
@@ -549,7 +570,7 @@ export async function api(request: Request, env: { DB: D1Database; ENABLE_EVAL_A
     }
 
     const authKey = request.headers.get('Authorization')?.replace(/^Bearer /, '') || '';
-    if (!authKey || authKey.length > 512) throw new Problem(401, 'Missing workspace authorization');
+    if (!authKey || authKey.length > 512) throw new Problem(401, 'Missing workspace authorization', 'session_expired');
     const tenant = await fingerprint(authKey);
     const isDemo = workspaceToken.safeParse(authKey).success && authKey.startsWith('sim_');
     let ws = await store.workspace(tenant);
@@ -561,6 +582,7 @@ export async function api(request: Request, env: { DB: D1Database; ENABLE_EVAL_A
       throw new Problem(
         401,
         'Workspace session expired after a server restart. Please reconnect your TMS API key or start a new demo workspace.',
+        'session_expired',
       );
     }
     const policies = JSON.parse(ws.policies) as Rules;
@@ -575,6 +597,7 @@ export async function api(request: Request, env: { DB: D1Database; ENABLE_EVAL_A
     if (path === '/api/inbox') {
       return json({
         cases: await store.list(tenant, tmsClient),
+        total: await store.count(tenant),
         policies,
         mode: ws.mode || (isDemo ? 'demo' : 'live'),
         tmsBaseUrl: ws.tms_base_url || process.env.TMS_BASE_URL || DEFAULT_TMS_BASE_URL,
@@ -585,25 +608,41 @@ export async function api(request: Request, env: { DB: D1Database; ENABLE_EVAL_A
     }
 
     if (path === '/api/tms/check-pincode') {
-      const d = z.object({ pincode: z.string().trim().regex(/^\d{4,6}$/) }).parse(body);
+      const d = z
+        .object({ pincode: z.string().trim().regex(/^\d{4,6}$/), caseId: uuid.optional() })
+        .parse(body);
+      let result: { pincode: string; valid: boolean; serviceable: boolean; source: 'tms' | 'offline' };
       if (tmsClient) {
-        const res = await tmsClient.checkPincode(d.pincode);
-        return json({ ...res, source: 'tms' });
+        result = { ...(await tmsClient.checkPincode(d.pincode)), source: 'tms' };
+      } else {
+        const probe = new TmsClient({
+          apiKey: 'public-probe',
+          baseUrl: process.env.TMS_BASE_URL || DEFAULT_TMS_BASE_URL,
+          maxRetries: 0,
+          timeoutMs: 4000,
+        });
+        try {
+          result = { ...(await probe.checkPincode(d.pincode)), source: 'tms' };
+        } catch {
+          // Demo workspaces have no TMS key: answer from the offline table and say so.
+          result = { ...offlinePin(d.pincode), source: 'offline' };
+        }
       }
-      const fallbackClient = new TmsClient({
-        apiKey: 'public-probe',
-        baseUrl: process.env.TMS_BASE_URL || DEFAULT_TMS_BASE_URL,
-      });
-      try {
-        const res = await fallbackClient.checkPincode(d.pincode);
-        return json({ ...res, source: 'tms' });
-      } catch {
-        throw new Problem(400, 'Connect a TMS API key to verify live pincode serviceability.');
-      }
+      if (!d.caseId) return json(result);
+      const row = await store.row(d.caseId, tenant);
+      const s = decode(row);
+      log(
+        s,
+        Date.now(),
+        'Operator checked PIN',
+        `${result.pincode} · ${result.valid && result.serviceable ? 'serviceable' : result.valid ? 'not serviceable' : 'invalid'} · ${result.source === 'tms' ? 'live TMS' : 'offline table'}`,
+      );
+      await store.save(tenant, s, row.revision);
+      return json({ ...result, s });
     }
 
     if (path === '/api/export') {
-      const list = await store.list(tenant, tmsClient);
+      const list = await store.all(tenant);
       const esc = (v: unknown) => {
         const str = String(v ?? '').replace(/"/g, '""');
         return /^[=+\-@\t\r]/.test(str) ? `"'${str}"` : `"${str}"`;
@@ -698,16 +737,22 @@ export async function api(request: Request, env: { DB: D1Database; ENABLE_EVAL_A
       const row = await store.row(d.id, tenant);
       const s = decode(row);
       const remote = await tmsClient.getShipment(s.awb);
-      if (remote.address) s.currentAddress = remote.address;
-      if (remote.payment_mode) s.paymentMode = remote.payment_mode;
-      if (remote.payment_link) s.paymentLink = remote.payment_link;
-      if (remote.opted_out) s.optedOut = true;
+      const diff = applyRemote(s, remote);
+      if (remote.opted_out && !s.optedOut) await store.honourOptOut(tenant, s);
+      else if (s.optedOut && remote.opted_out === false) await pushOptOut(tmsClient, s);
       s.lastTmsSync = Date.now();
       if (remote.status === 'DELIVERED' && !s.delivered) {
         s.delivered = Date.now();
-        log(s, Date.now(), 'Delivery scan received', 'Synced from TMS');
+        // A delivered parcel needs no rescue: never send its reminder or accept its old proposal.
+        delete s.nextReminder;
+        if (!finished(s) && s.status !== 'Verifying') {
+          delete s.draft;
+          delete s.pending;
+          s.status = 'Closed';
+        }
+        log(s, Date.now(), 'Delivery scan received', 'Synced from TMS', diff);
       } else {
-        log(s, Date.now(), 'TMS refreshed', `Status: ${remote.status}`);
+        log(s, Date.now(), 'TMS refreshed', `Status: ${remote.status}`, diff);
       }
       await store.save(tenant, s, row.revision);
       return json({ s, tms: remote });
@@ -823,8 +868,11 @@ export async function api(request: Request, env: { DB: D1Database; ENABLE_EVAL_A
       const d = z
         .object({
           id: uuid,
-          action: z.enum(['toggle', 'reply', 'scan', 'voice']),
+          action: z.enum(['toggle', 'reply', 'scan', 'voice', 'resolve', 'reopen']),
           text: message.optional(),
+          // Who the caller expects to be in control afterwards. Stops a stale tab from
+          // resuming the bot when a colleague has already taken over.
+          control: z.enum(['operator', 'agent']).optional(),
         })
         .parse(body);
       const row = await store.row(d.id, tenant);
@@ -837,6 +885,7 @@ export async function api(request: Request, env: { DB: D1Database; ENABLE_EVAL_A
       } else if (d.action === 'voice') {
         if (s.optedOut) throw new Problem(409, 'Customer opted out. Outbound call blocked.');
         if (finished(s)) throw new Problem(409, 'Conversation is already closed');
+        if (s.voiceCall) throw new Problem(409, `Voice call already ${s.voiceCall.status} for this shipment.`);
         const res = await dispatchVoiceCall(s);
         s.voiceCall = { id: res.id, status: res.status, at: now, externalRef: res.externalRef };
         await store.saveVoiceCall(tenant, s.id, s.awb, res);
@@ -851,11 +900,31 @@ export async function api(request: Request, env: { DB: D1Database; ENABLE_EVAL_A
       } else if (d.action === 'toggle') {
         if (finished(s) || s.status === 'Verifying')
           throw new Problem(409, 'Conversation is locked');
+        if (d.control && (d.control === 'operator') === (s.status === 'Human'))
+          throw new Problem(
+            409,
+            s.status === 'Human' ? 'An operator already has control.' : 'The agent already has control.',
+          );
         takeover(s, now);
+      } else if (d.action === 'resolve') {
+        if (!resolveCase(s, now)) throw new Problem(409, 'Conversation is locked');
+      } else if (d.action === 'reopen') {
+        if (!reopenCase(s, now)) throw new Problem(409, 'Only operator-resolved cases can be reopened.');
       } else {
         if (s.status !== 'Human' || !d.text) throw new Problem(409, 'Take over first');
-        if (blocked(d.text) || abusive(d.text))
-          throw new Problem(422, 'Operator policy blocks this message.');
+        const text = clean(d.text);
+        if (blocked(text) || abusive(text)) {
+          // Keep the attempt on the audit trail, never the text itself.
+          log(s, now, 'Operator message blocked', 'Policy check failed · nothing sent');
+          await store.save(tenant, s, row.revision);
+          throw new Problem(
+            422,
+            abusive(text)
+              ? 'Operator policy blocks this message. Remove the abusive wording.'
+              : 'Operator policy blocks this message. Refunds, discounts, waivers and OTP or PIN requests cannot be sent.',
+            'policy_blocked',
+          );
+        }
         say(s, now, mask(d.text), 'operator');
       }
       await store.save(tenant, s, row.revision);
@@ -864,7 +933,15 @@ export async function api(request: Request, env: { DB: D1Database; ENABLE_EVAL_A
 
     throw new Problem(404, 'Unknown route');
   } catch (e) {
-    if (e instanceof Problem) return json({ error: e.message }, e.code);
+    if (e instanceof Problem)
+      return json(
+        {
+          error: e.message,
+          ...(e.kind && !isEval ? { code: e.kind } : {}),
+          ...(e.code === 429 && !isEval ? { retry_after: 60 } : {}),
+        },
+        e.code,
+      );
     if (e instanceof z.ZodError || e instanceof SyntaxError)
       return json({ error: 'Check your request fields.' }, 400);
     return json({ error: 'Unable to verify this request. Refresh before trying again.' }, 503);

@@ -2,7 +2,9 @@ import {
   defaults,
   log,
   slots,
+  finished,
   type Choice,
+  type Diff,
   type Rules,
   type Shipment,
 } from '../domain/model.ts';
@@ -14,13 +16,26 @@ import {
   tmsSlotName,
   verifyTmsStateMatches,
   DEFAULT_TMS_BASE_URL,
+  type TmsShipment,
 } from './tms.ts';
 
+// `kind` lets the console tell apart failures that share an HTTP status,
+// such as an expired Relay session and a TMS that rejected its key.
+export type ProblemKind =
+  | 'session_expired'
+  | 'policy_blocked'
+  | 'conflict'
+  | 'quota'
+  | 'tms_rate_limited'
+  | 'tms_unavailable'
+  | 'tms_rejected';
 export class Problem extends Error {
   code: number;
-  constructor(code: number, reason: string) {
+  kind?: ProblemKind;
+  constructor(code: number, reason: string, kind?: ProblemKind) {
     super(reason);
     this.code = code;
+    this.kind = kind ?? (code === 409 ? 'conflict' : undefined);
   }
 }
 export type Row = { tenant: string; revision: number; payload: string };
@@ -58,6 +73,34 @@ export async function pages<T>(load: (cursor: number) => Promise<{ items: T[]; n
   }
   return all;
 }
+
+// Copy live TMS fields onto the case and report what changed.
+export function applyRemote(s: Shipment, remote: Partial<TmsShipment>): Diff[] {
+  const diff: Diff[] = [];
+  const note = (field: string, before?: string | null, after?: string | null) => {
+    if (after && after !== before) diff.push({ field, before: before || undefined, after });
+  };
+  if (remote.address) {
+    note('Address', s.currentAddress?.line1, remote.address.line1);
+    note('Landmark', s.currentAddress?.landmark, remote.address.landmark);
+    note('PIN', s.currentAddress?.pincode, remote.address.pincode);
+    s.currentAddress = remote.address;
+  }
+  if (remote.payment_mode) {
+    note('Payment', s.paymentMode, remote.payment_mode);
+    s.paymentMode = remote.payment_mode;
+  }
+  if (remote.payment_link && remote.payment_link !== s.paymentLink) {
+    log(s, Date.now(), 'Payment link generated', 'Delivered by TMS', [
+      { field: 'Payment link', before: s.paymentLink, after: remote.payment_link },
+    ]);
+    s.paymentLink = remote.payment_link;
+  }
+  return diff;
+}
+const tmsRejected = (err: unknown) =>
+  err instanceof Problem && err.code >= 400 && err.code < 500 && err.code !== 429;
+const reasonText = (err: unknown) => (err instanceof Error ? err.message.slice(0, 120) : 'Network error');
 
 export class Store {
   db: D1Database;
@@ -227,7 +270,7 @@ export class Store {
       ),
     ]);
     if (!results[1].meta.changes)
-      throw new Problem(429, 'Quota reached (30 req/min). Retry in one minute.');
+      throw new Problem(429, 'Quota reached (30 req/min). Retry in one minute.', 'quota');
   }
 
   // Real TMS idempotent write-back with lost-response recovery & read-back verification.
@@ -278,18 +321,13 @@ export class Store {
         } else if (draft.kind === 'Return') {
           result = await client.confirmRto(s.awb, 'Customer confirmed return via chat', idemKey);
         }
-        if (result?.payment_link) {
-          s.paymentLink = result.payment_link;
-          log(s, Date.now(), 'Payment link generated', 'Delivered by TMS');
-        }
-        if (result?.address) s.currentAddress = result.address;
-        if (result?.payment_mode) s.paymentMode = result.payment_mode;
+        if (result) applyRemote(s, result);
       } catch (err) {
         log(
           s,
           Date.now(),
-          'Response lost',
-          err instanceof Error ? `Checking TMS before retry (${err.message.slice(0, 60)})` : 'Checking TMS',
+          tmsRejected(err) ? 'TMS rejected write' : 'Response lost',
+          `Checking TMS before retry (${reasonText(err)})`,
         );
       }
     }
@@ -298,20 +336,23 @@ export class Store {
     let remote = null;
     try {
       remote = await client.getShipment(s.awb);
-    } catch {
+    } catch (err) {
       if (Date.now() - s.changed < 15000) {
         await this.save(tenant, s, rev);
         return s;
       }
       s.status = 'Review';
-      log(s, Date.now(), 'Write unresolved', 'Could not verify shipment state on TMS. Needs operator.');
+      log(
+        s,
+        Date.now(),
+        'Write unresolved',
+        `Could not verify shipment state on TMS (${reasonText(err)}). Needs operator.`,
+      );
       await this.save(tenant, s, rev);
       return s;
     }
 
-    if (remote.address) s.currentAddress = remote.address;
-    if (remote.payment_mode) s.paymentMode = remote.payment_mode;
-    if (remote.payment_link) s.paymentLink = remote.payment_link;
+    applyRemote(s, remote);
     if (remote.opted_out) s.optedOut = true;
     s.lastTmsSync = Date.now();
 
@@ -357,9 +398,7 @@ export class Store {
           await client.confirmRto(s.awb, 'Customer confirmed return via chat', idemKey);
         }
         const recheck = await client.getShipment(s.awb);
-        if (recheck.payment_link) s.paymentLink = recheck.payment_link;
-        if (recheck.address) s.currentAddress = recheck.address;
-        if (recheck.payment_mode) s.paymentMode = recheck.payment_mode;
+        applyRemote(s, recheck);
         if (verifyTmsStateMatches(recheck, draft)) {
           log(s, Date.now(), 'TMS state matched', `v${s.version} · ${recheck.status}`);
           await this.apply(s, Date.now()).run();
@@ -368,9 +407,14 @@ export class Store {
           s.status = 'Review';
           log(s, Date.now(), 'Carrier mismatch', `TMS status=${recheck.status}. Operator check needed.`);
         }
-      } catch {
+      } catch (err) {
         s.status = 'Review';
-        log(s, Date.now(), 'Write unresolved', 'TMS did not confirm write. Held for operator.');
+        log(
+          s,
+          Date.now(),
+          'Write unresolved',
+          `TMS did not confirm write (${reasonText(err)}). Held for operator.`,
+        );
       }
     } else {
       s.status = 'Review';
@@ -427,7 +471,10 @@ export class Store {
 
   async list(tenant: string, tmsClient?: TmsClient | null) {
     const rows = await this.q(
-      "SELECT * FROM cases WHERE tenant=? AND awb NOT LIKE 'LAB%' ORDER BY updated DESC LIMIT 120",
+      // Open cases first, so a busy workspace never pushes live work past the page limit.
+      `SELECT * FROM cases WHERE tenant=? AND awb NOT LIKE 'LAB%'
+       ORDER BY json_extract(payload,'$.status') IN ('Updated','Returned','Stopped','Closed'), updated DESC
+       LIMIT 120`,
       tenant,
     ).all<Row>();
     const results: Shipment[] = [];
@@ -451,6 +498,35 @@ export class Store {
       results.push(s);
     }
     return results;
+  }
+
+  async count(tenant: string) {
+    const row = await this.q(
+      "SELECT COUNT(*) AS n FROM cases WHERE tenant=? AND awb NOT LIKE 'LAB%'",
+      tenant,
+    ).first<{ n: number }>();
+    return Number(row?.n ?? 0);
+  }
+  // Every case in the workspace, read-only: an export must not trigger reminders or TMS calls.
+  async all(tenant: string): Promise<Shipment[]> {
+    const rows = await this.q(
+      "SELECT * FROM cases WHERE tenant=? AND awb NOT LIKE 'LAB%' ORDER BY updated DESC",
+      tenant,
+    ).all<Row>();
+    return rows.results.map(decode).filter((s) => !s.kind);
+  }
+  // The TMS says this customer opted out: stop the case and suppress the phone everywhere.
+  async honourOptOut(tenant: string, s: Shipment) {
+    s.optedOut = true;
+    delete s.nextReminder;
+    if (!finished(s) && s.status !== 'Verifying') {
+      delete s.draft;
+      delete s.pending;
+      delete s.signed;
+      s.status = 'Stopped';
+    }
+    log(s, Date.now(), 'Opted out in TMS', 'Reminders and calls suppressed');
+    await this.recordOptOut(tenant, s.awb, s.phoneHash);
   }
 
   async summaryMetrics() {

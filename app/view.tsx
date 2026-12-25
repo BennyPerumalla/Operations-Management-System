@@ -1,121 +1,70 @@
 'use client';
 import { useState, useRef, useEffect, type ReactNode } from 'react';
 import {
-  Package,
   Copy,
   Check,
-  CheckCheck,
   X,
-  MessagesSquare,
-  Clock3,
-  CircleCheckBig,
   ShieldCheck,
   ChevronLeft,
   ChevronDown,
   CircleAlert,
-  Search,
-  UserRound,
-  SlidersHorizontal,
   Headset,
   Bot,
   Send,
-  MapPin,
-  Truck,
-  Languages,
-  Store,
-  ReceiptText,
   PackageCheck,
-  CircleDollarSign,
   Info,
-  Box,
-  MessageCircle,
   PhoneCall,
   RefreshCw,
   Bug,
-  AlertTriangle,
-  Link2,
-  Lock,
-  EyeOff,
-  ArrowUpDown,
-  type LucideIcon,
+  LoaderCircle,
+  CircleCheckBig,
+  RotateCcw,
 } from 'lucide-react';
-import {
-  brands,
-  reasons,
-  languages,
-  actions,
-  timeIST,
-  dateIST,
-  metrics,
-  finished,
-  type Shipment,
-} from '../domain/model';
-import { priorityScore, voiceScript } from '../domain/intelligence';
+import { timeIST, dateIST, metrics, finished, type Diff, type Shipment } from '../domain/model';
+import { priorityScore, slaState, voiceScript } from '../domain/intelligence';
 import { suggested } from '../domain/samples';
+import {
+  eventTone,
+  freezeReason,
+  langTag,
+  latestDiff,
+  needsReview,
+  statusToken,
+  takeoverSince,
+  type Notice,
+} from './logic';
 
 export const join = (...items: (string | undefined | false)[]) => items.filter(Boolean).join(' ');
-export const initial = (n: string) =>
-  n
-    .split(' ')
-    .map((x) => x[0])
-    .slice(0, 2)
-    .join('');
 export const duration = (n: number) => {
   const seconds = Math.round(n * 60);
   return (seconds >= 60 ? Math.floor(seconds / 60) + 'm ' : '') + (seconds % 60) + 's';
 };
 export type Call = (path: string, value?: object) => Promise<any>;
-export type Act = (fn: () => Promise<void>) => Promise<void>;
-export const tag = (s: Shipment) => (s.delivered ? 'Delivered' : s.status);
-export const needsReview = (s: Shipment) => s.kind !== 'replay' && s.status === 'Review';
-const shortReason: Record<string, string> = {
-  Unreachable: 'Unreachable',
-  'Missing landmark': 'No landmark',
-  'Wrong address': 'Bad address',
-  'Address incomplete': 'Bad address',
-  'Not ordered': 'Not ordered',
-  Refused: 'Refused',
-  'COD issue': 'COD issue',
-  'Future delivery': 'Reschedule',
-};
-export const color = (s: Shipment) =>
-  s.delivered || s.status === 'Updated'
-    ? 'green'
-    : s.status === 'Confirming'
-      ? 'amber'
-      : ['Review', 'Returned'].includes(s.status)
-        ? 'red'
-        : s.status === 'Human'
-          ? 'violet-chip'
-          : s.status === 'In chat'
-            ? 'blue'
-            : 'grey';
+export type Act = (fn: () => Promise<void>) => Promise<boolean>;
 
-export function Avatar({ name }: { name: string }) {
-  const palette = ['peach', 'lavender', 'mint', 'sky', 'yellow', 'rose', 'blue-av'];
-  const index = ['Aarav', 'Priya', 'Kavin', 'Neha', 'Aditya', 'Diya', 'Rohan'].indexOf(
-    name.split(' ')[0],
-  );
+export function Tag({ s }: { s: Shipment }) {
+  const t = statusToken(s);
+  return <span className={'tag ' + t.tone}>{t.label}</span>;
+}
+export function AttemptTag({ s }: { s: Shipment }) {
+  const n = s.attemptNo ?? 1;
   return (
-    <span className={'avatar ' + palette[index < 0 ? name.charCodeAt(0) % 7 : index]}>
-      {initial(name)}
+    <span className={join('tag plain', n > 1 && 'strong')} title={`Delivery attempt ${n}`}>
+      Att {n}
     </span>
   );
 }
-
-export function Chip({ s }: { s: Shipment }) {
-  return <span className={'chip ' + color(s)}>{tag(s)}</span>;
-}
-
-export function PriorityChip({ s }: { s: Shipment }) {
-  if (finished(s)) return null;
-  const p = priorityScore(s);
-  if (p.level === 'Normal') return null;
+export function SlaTag({ s }: { s: Shipment }) {
+  const sla = slaState(s);
+  if (!sla) return null;
   return (
-    <span className={'priority ' + p.level.toLowerCase()} title={p.reasons.join(' · ')}>
-      {p.level}
+    <span className={'sla ' + sla.level} title="Time left to resolve (2-hour pilot target)">
+      {sla.label}
     </span>
   );
+}
+export function Kbd({ children }: { children: ReactNode }) {
+  return <kbd aria-hidden>{children}</kbd>;
 }
 
 export function CopyButton({ value, label }: { value: string; label: string }) {
@@ -155,6 +104,45 @@ export function CopyButton({ value, label }: { value: string; label: string }) {
   );
 }
 
+// Two clicks for anything that cannot be undone.
+export function ConfirmButton({
+  onConfirm,
+  confirmText,
+  className,
+  disabled,
+  label,
+  children,
+}: {
+  onConfirm: () => void;
+  confirmText: string;
+  className: string;
+  disabled?: boolean;
+  label?: string;
+  children: ReactNode;
+}) {
+  const [armed, arm] = useState(false);
+  useEffect(() => {
+    if (!armed) return;
+    const timer = setTimeout(() => arm(false), 4000);
+    return () => clearTimeout(timer);
+  }, [armed]);
+  return (
+    <button
+      type="button"
+      className={armed ? 'danger' : className}
+      aria-label={armed ? confirmText : label}
+      disabled={disabled}
+      onBlur={() => arm(false)}
+      onClick={() => {
+        if (armed) onConfirm();
+        arm(!armed);
+      }}
+    >
+      {armed ? confirmText : children}
+    </button>
+  );
+}
+
 export function Modal({
   title,
   close,
@@ -173,13 +161,18 @@ export function Modal({
   return (
     <dialog
       ref={ref}
-      onCancel={close}
-      onClick={(e) => {
+      aria-label={title}
+      onCancel={(e) => {
+        e.preventDefault();
+        close();
+      }}
+      // mousedown, not click: selecting text and releasing outside must not close the dialog.
+      onMouseDown={(e) => {
         if (e.target === e.currentTarget) close();
       }}
     >
       <div className="modal">
-        <div className="bar">
+        <div className="bar modalHead">
           <h2>{title}</h2>
           <button type="button" className="icon" aria-label="Close" onClick={close}>
             <X />
@@ -214,49 +207,136 @@ export function Select({
             <option key={v}>{v}</option>
           ))}
         </select>
-        <ChevronDown size={15} />
+        <ChevronDown size={14} />
       </span>
     </label>
   );
 }
 
-const cards: [LucideIcon, string, string, string][] = [
-  [MessagesSquare, 'Contacted', 'teal', 'Shipments with an opening message'],
-  [CircleCheckBig, 'Resolved', 'blue', 'Confirmed TMS changes, including returns'],
-  [PackageCheck, 'Rescued', 'violet', 'Non-RTO verified updates / delivered scans divided by contacted'],
-  [Clock3, 'Avg. resolution', 'orange', 'Time from NDR to verified TMS update'],
-];
-
-export function Stats({ items }: { items: Shipment[] }) {
-  const m = metrics(items);
-  const values = [m.contacted, m.resolved, m.rate + '%', m.resolved ? duration(m.mean) : '—'];
+export function ErrorNotice({
+  notice,
+  dismiss,
+  retry,
+  busy,
+}: {
+  notice: Notice;
+  dismiss: () => void;
+  retry?: () => void;
+  busy?: boolean;
+}) {
+  const [left, setLeft] = useState(notice.retryAfter || 0);
+  useEffect(() => {
+    setLeft(notice.retryAfter || 0);
+    if (!notice.retryAfter) return;
+    const until = Date.now() + notice.retryAfter * 1000;
+    const timer = setInterval(() => {
+      const next = Math.max(0, Math.ceil((until - Date.now()) / 1000));
+      setLeft(next);
+      if (!next) clearInterval(timer);
+    }, 500);
+    return () => clearInterval(timer);
+  }, [notice]);
   return (
-    <div className="stats">
-      {cards.map(([I, title, c, hint], i) => (
-        <div className="metric" title={hint} key={c}>
-          <div className={'boxicon ' + c}>
-            <I />
-          </div>
-          <div className="metricBody">
-            <div className="muted">{title}</div>
-            <div className="number">
-              {values[i]}
-              {i === 2 && (
-                <small>
-                  {m.rescued} of {m.contacted}
-                </small>
-              )}
-              {i === 1 && m.returns > 0 && <small>{m.returns} RTO</small>}
-            </div>
-            {i === 2 && (
-              <div className="miniBar" aria-hidden>
-                <div style={{ width: `${Math.min(100, m.rate)}%` }} />
-              </div>
-            )}
-          </div>
+    <div className="alert" role="alert">
+      <CircleAlert size={16} />
+      <div className="alertText">
+        <b>
+          {notice.title}
+          {notice.status > 0 && <span className="httpCode">HTTP {notice.status}</span>}
+        </b>
+        <span>{notice.message}</span>
+      </div>
+      {retry && notice.retryable && (
+        <button type="button" className="outline" disabled={busy || left > 0} onClick={retry}>
+          <RotateCcw size={13} />
+          {left > 0 ? `Retry in ${left}s` : 'Retry'}
+        </button>
+      )}
+      <button type="button" className="icon sm" onClick={dismiss} aria-label="Dismiss">
+        <X />
+      </button>
+    </div>
+  );
+}
+
+export function Skeleton({ rows = 6, label = 'Loading' }: { rows?: number; label?: string }) {
+  return (
+    <div className="skeletons" role="status" aria-label={label}>
+      {Array.from({ length: rows }, (_, i) => (
+        <div className="skeletonRow" key={i}>
+          <i style={{ width: 46 + ((i * 17) % 34) + '%' }} />
+          <i style={{ width: 30 + ((i * 23) % 40) + '%' }} />
         </div>
       ))}
     </div>
+  );
+}
+export function InboxSkeleton() {
+  return (
+    <>
+      <div className="stats" aria-hidden>
+        {Array.from({ length: 7 }, (_, i) => (
+          <div className="metric" key={i}>
+            <i className="bone" style={{ width: '60%' }} />
+            <i className="bone tall" style={{ width: '40%' }} />
+          </div>
+        ))}
+      </div>
+      <div className="desk contentbox">
+        <section className="queue">
+          <Skeleton rows={9} label="Opening workspace" />
+        </section>
+        <section className="conversation">
+          <Skeleton rows={4} label="Loading conversation" />
+        </section>
+        <aside className="details">
+          <Skeleton rows={6} label="Loading shipment" />
+        </aside>
+      </div>
+    </>
+  );
+}
+
+export function Stats({ items }: { items: Shipment[] }) {
+  const m = metrics(items);
+  const cells: [string, string | number, string, string, string?][] = [
+    ['Active', m.active, `of ${m.total}`, 'Open cases still being worked'],
+    ['Review', items.filter(needsReview).length, 'frozen', 'Writes held for an operator', 'review'],
+    ['Contacted', m.contacted, '', 'Shipments with an opening message'],
+    ['Rescued', m.rate + '%', `${m.rescued} of ${m.contacted}`, 'Non-RTO verified or delivered, divided by contacted', 'rescued'],
+    ['RTO', m.returns, 'returned', 'Customer-confirmed returns', 'rto'],
+    ['Opted out', m.optedOut, 'STOP', 'Customers who sent STOP', 'optout'],
+    ['Avg. resolution', m.resolved ? duration(m.mean) : '—', `${m.resolved} resolved`, 'NDR received to verified carrier update'],
+  ];
+  return (
+    <dl className="stats">
+      {cells.map(([title, value, note, hint, tone]) => (
+        <div className={join('metric', tone)} title={hint} key={title}>
+          <dt>{title}</dt>
+          <dd>
+            <b>{value}</b>
+            {note && <small>{note}</small>}
+          </dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+export function DiffRows({ diff }: { diff: Diff[] }) {
+  return (
+    <dl className="diff">
+      {diff.map((d) => (
+        <div key={d.field}>
+          <dt>{d.field}</dt>
+          <dd>
+            <del lang={langTag(d.before || '')}>{d.before || 'None'}</del>
+            <span className="srOnly"> changed to </span>
+            <ins lang={langTag(d.after)}>{d.after}</ins>
+          </dd>
+        </div>
+      ))}
+    </dl>
   );
 }
 
@@ -266,86 +346,48 @@ export function Timeline({ s }: { s: Shipment }) {
       {s.events
         .slice()
         .reverse()
-        .map((e, i) => {
-          const I = /lost|withdrawn|failed|mismatch|unresolved|risk/.test(e.label)
-            ? CircleAlert
-            : /verified|matched|confirmed|Delivery scan|TMS refreshed/.test(e.label)
-              ? Check
-              : /NDR/.test(e.label)
-                ? Package
-                : /Operator/.test(e.label)
-                  ? Headset
-                  : /Voice/.test(e.label)
-                    ? PhoneCall
-                    : /replied/.test(e.label)
-                      ? MessageCircle
-                      : /submitted|retry/.test(e.label)
-                        ? Truck
-                        : ReceiptText;
-          return (
-            <li key={i} className={join(i === 0 && 'latest', I === CircleAlert && 'warn')}>
-              <span className="node">
-                <I size={12} />
-              </span>
-              <div>
-                <div>{e.label}</div>
-                {e.note && <small>{e.note}</small>}
-                <time>
-                  {dateIST(e.at)} · {timeIST(e.at)}
-                </time>
-              </div>
-            </li>
-          );
-        })}
+        .map((e, i) => (
+          <li key={s.events.length - i} className={eventTone(e.label)}>
+            <time>
+              {timeIST(e.at)}
+              {dateIST(e.at) !== dateIST(Date.now()) && <span>{dateIST(e.at)}</span>}
+            </time>
+            <div>
+              <div className="eventLabel">{e.label}</div>
+              {e.note && <small>{e.note}</small>}
+              {e.diff && <DiffRows diff={e.diff} />}
+            </div>
+          </li>
+        ))}
     </ol>
   );
 }
 
 export function Evidence({ s }: { s: Shipment }) {
   const c = s.verified || s.draft;
+  if (!c) return null;
+  const diff = latestDiff(s);
   return (
-    <div className={'receipt ' + (s.verified ? 'verified' : '')}>
+    <section className={join('change', s.verified ? 'rescued' : s.status === 'Review' ? 'review' : 'live')}>
       <div className="bar">
-        <b>{s.verified ? 'Verified change' : s.draft ? 'Proposed change' : 'Next step'}</b>
-        {c && <span className="mono">v{s.version}</span>}
+        <h3>{s.verified ? 'Verified change' : 'Proposed change'}</h3>
+        <span className="mono">
+          {c.kind} v{s.version}
+        </span>
       </div>
-      {c ? (
-        <>
-          <div className="recTitle">{c.kind}</div>
-          <p>{c.detail}</p>
-          <div className="recState">
-            {s.verified ? <ShieldCheck size={14} /> : <Clock3 size={14} />}
-            {s.verified
-              ? s.source === 'tms'
-                ? 'Verified in live TMS'
-                : 'Matched receipt ledger'
-              : s.status === 'Review'
-                ? 'Needs manual review'
-                : s.signed
-                  ? 'Verifying with TMS'
-                  : 'Awaiting customer confirmation'}
-          </div>
-        </>
-      ) : (
-        <p>
-          {s.status === 'Stopped'
-            ? 'Customer opted out. Cross-shipment reminders & calls stopped.'
-            : s.status === 'Human'
-              ? 'Operator has control. Automatic replies paused.'
-              : s.status === 'Review'
-                ? 'An operator needs to review the chat before any write.'
-                : s.status === 'Closed'
-                  ? 'Conversation closed politely. No change made.'
-                  : s.status === 'Waiting'
-                    ? s.voiceCall
-                      ? `Voice call ${s.voiceCall.status}. Waiting for customer.`
-                      : s.reminded
-                        ? 'Reminder sent. Ready for voice escalation if unanswered.'
-                        : 'Waiting for a customer response.'
-                    : 'Collecting details from customer.'}
-        </p>
-      )}
-    </div>
+      {diff ? <DiffRows diff={diff} /> : <p>{c.detail}</p>}
+      <small>
+        {s.verified
+          ? s.source === 'tms'
+            ? 'Read back from the live TMS'
+            : 'Matched in the demo ledger'
+          : s.status === 'Review'
+            ? 'Held. Not confirmed on the carrier side.'
+            : s.signed
+              ? 'Checking the carrier record'
+              : 'Nothing is written until the customer says yes'}
+      </small>
+    </section>
   );
 }
 
@@ -367,18 +409,29 @@ export function Details({
   busy: boolean;
 }) {
   const p = priorityScore(s);
-  const cells: [LucideIcon, string, string][] = [
-    [Store, 'Brand', s.brand],
-    [CircleDollarSign, 'COD value', '₹' + s.amount.toLocaleString('en-IN')],
-    [MapPin, 'City', s.city],
-    [Languages, 'Language', s.lang],
-    [CircleAlert, 'NDR reason', `${s.reason}${s.attemptNo && s.attemptNo > 1 ? ` (#${s.attemptNo})` : ''}`],
-    [AlertTriangle, 'Priority', finished(s) ? 'Closed' : `${p.level} (${p.score})`],
+  const on = s.currentAddress;
+  const rows: [string, ReactNode][] = [
+    ['Brand', s.brand],
+    ['COD value', '₹' + s.amount.toLocaleString('en-IN')],
+    ['Payment', s.paymentMode || 'COD'],
+    ['Reason', s.reason],
+    ['Attempt', s.attemptNo ?? 1],
+    ['Language', s.lang],
+    ['Address', [on?.line1, on?.landmark && `near ${on.landmark}`].filter(Boolean).join(', ') || 'Not on file'],
+    ['City / PIN', [s.city, on?.pincode].filter(Boolean).join(' ')],
+    [
+      'Priority',
+      finished(s) ? 'Closed' : <span title={p.reasons.join(' · ')}>{`${p.level} (${p.score})`}</span>,
+    ],
   ];
   return (
-    <aside className="details">
-      <div className="bar">
-        <h3>Shipment details</h3>
+    <aside className="details" aria-label="Shipment details">
+      <div className="bar detailsHead">
+        <strong className="mono">{s.awb}</strong>
+        <CopyButton value={s.awb} label="Copy AWB" />
+        <span className={join('sourceTag', s.source === 'tms' && 'live')}>
+          {s.source === 'tms' ? 'Live TMS' : 'Demo'}
+        </span>
         <button
           type="button"
           className="icon sm mobileOnly"
@@ -388,87 +441,62 @@ export function Details({
           <X />
         </button>
       </div>
-      <div className="awb">
-        <Box size={15} />
-        <strong>{s.awb}</strong>
-        <CopyButton value={s.awb} label="Copy AWB" />
-        <span className={'sourceTag ' + (s.source === 'tms' ? 'live' : '')}>
-          {s.source === 'tms' ? 'Live TMS' : 'Demo'}
-        </span>
-      </div>
-      <div className="metaGrid">
-        {cells.map(([I, k, v]) => (
-          <div className="metaCell" key={k} title={k === 'Priority' ? p.reasons.join(' · ') : v}>
-            <span>
-              <I size={12} />
-              {k}
-            </span>
-            <strong>{v}</strong>
+      <dl className="kv">
+        {rows.map(([k, v]) => (
+          <div key={k}>
+            <dt>{k}</dt>
+            <dd>{v}</dd>
           </div>
         ))}
-      </div>
-      {s.paymentLink && (
-        <div className="receipt" style={{ padding: '8px 10px', marginBottom: 10 }}>
-          <div className="bar">
-            <span className="muted" style={{ fontSize: '0.73rem', display: 'inline-flex', gap: 5, alignItems: 'center' }}>
-              <Link2 size={13} />
-              Prepaid link issued
-            </span>
-            <CopyButton value={s.paymentLink} label="Copy payment link" />
+        {s.paymentLink && (
+          <div>
+            <dt>Pay link</dt>
+            <dd className="withCopy">
+              <span className="mono clip">{s.paymentLink}</span>
+              <CopyButton value={s.paymentLink} label="Copy payment link" />
+            </dd>
           </div>
-          <div className="mono" style={{ fontSize: '0.72rem', marginTop: 4, overflow: 'hidden', textOverflow: 'ellipsis' }}>
-            {s.paymentLink}
-          </div>
-        </div>
-      )}
+        )}
+      </dl>
       {s.riskWarning && (
-        <div className="riskBox">
-          <AlertTriangle size={14} />
-          <span>{s.riskWarning}</span>
-        </div>
+        <p className="riskBox">
+          <b>Repeat-failure risk.</b> {s.riskWarning}
+        </p>
       )}
       <Evidence s={s} />
       <div className="detailActions">
         {s.source === 'tms' && (
-          <button type="button" className="soft full" disabled={busy} onClick={refreshTms}>
+          <button type="button" className="outline" disabled={busy} onClick={refreshTms}>
             <RefreshCw size={14} />
-            Sync live state from TMS
+            Sync from TMS
           </button>
         )}
         {s.source !== 'tms' && s.status === 'Updated' && !s.delivered && (
-          <button type="button" className="soft full" disabled={busy} onClick={scan}>
+          <button type="button" className="outline" disabled={busy} onClick={scan}>
             <PackageCheck size={14} />
             Record delivery scan
           </button>
         )}
         {!finished(s) && !s.optedOut && !s.voiceCall && (
-          <button type="button" className="outline full" disabled={busy} onClick={triggerVoice}>
+          <button type="button" className="outline" disabled={busy} onClick={triggerVoice}>
             <PhoneCall size={14} />
-            Trigger voice escalation
+            Voice call
           </button>
         )}
-        {s.voiceCall && (
-          <div className="voiceStatus" style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 4 }}>
-            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              <PhoneCall size={13} />
-              <span>Voice {s.voiceCall.status} · {s.voiceCall.id}</span>
-            </div>
-            <details style={{ width: '100%' }}>
-              <summary style={{ cursor: 'pointer', fontSize: '0.72rem', opacity: 0.85 }}>
-                View localized IVR script ({s.lang})
-              </summary>
-              <p style={{ margin: '6px 0 0', fontSize: '0.74rem', lineHeight: 1.45, opacity: 0.95 }}>
-                {voiceScript(s)}
-              </p>
-            </details>
-          </div>
-        )}
-        <button type="button" className="outline full" disabled={busy} onClick={createRegression}>
+        <button type="button" className="outline" disabled={busy} onClick={createRegression}>
           <Bug size={14} />
-          Create regression test
+          Regression test
         </button>
       </div>
-      <div className="timelineHead">
+      {s.voiceCall && (
+        <details className="voiceStatus">
+          <summary>
+            Voice {s.voiceCall.status} <span className="mono">{s.voiceCall.id}</span>
+          </summary>
+          <p lang={langTag(voiceScript(s))}>{voiceScript(s)}</p>
+        </details>
+      )}
+      <div className="bar timelineHead">
         <h3>Audit timeline</h3>
         <span className="counter">{s.events.length}</span>
       </div>
@@ -477,7 +505,7 @@ export function Details({
   );
 }
 
-export function ChatLog({ s }: { s: Shipment }) {
+export function ChatLog({ s, sending }: { s: Shipment; sending?: boolean }) {
   const log = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (log.current) log.current.scrollTop = log.current.scrollHeight;
@@ -485,33 +513,28 @@ export function ChatLog({ s }: { s: Shipment }) {
   return (
     <div className="chatlog" ref={log}>
       <div className="stream" aria-live="polite">
-        {s.messages.map((m, i) => (
-          <div key={i} className={'line ' + m.role}>
-            {(i === 0 || dateIST(s.messages[i - 1].at) !== dateIST(m.at)) && (
-              <span className="dayLabel">
-                {dateIST(m.at) === dateIST(Date.now()) ? 'Today' : dateIST(m.at)}
-              </span>
-            )}
-            <div className="bubble">
-              {m.role !== 'customer' && (
-                <div className="bubbleHeader">
-                  <b>
-                    {m.role === 'agent' ? <Bot size={12} /> : <Headset size={12} />}
-                    {m.role === 'agent' ? 'Relay agent' : 'Human operator'}
-                  </b>
-                </div>
+        {s.messages.map((m, i) => {
+          const pending = sending && i === s.messages.length - 1;
+          return (
+            <div key={i} className={join('line', m.role, pending && 'pending')}>
+              {(i === 0 || dateIST(s.messages[i - 1].at) !== dateIST(m.at)) && (
+                <span className="dayLabel">
+                  {dateIST(m.at) === dateIST(Date.now()) ? 'Today' : dateIST(m.at)}
+                </span>
               )}
-              {m.text}
-              <time>
-                {timeIST(m.at)}
-                {m.role === 'customer' && <CheckCheck size={14} />}
-              </time>
+              <div className="bubble">
+                <div className="bubbleHeader">
+                  <b>{m.role === 'agent' ? 'Relay agent' : m.role === 'operator' ? 'Operator' : 'Customer'}</b>
+                  <time>{pending ? 'Sending…' : timeIST(m.at)}</time>
+                </div>
+                <div lang={langTag(m.text)}>{m.text}</div>
+              </div>
             </div>
-          </div>
-        ))}
+          );
+        })}
         {s.messages.length === 0 && (
           <span className="dayLabel">
-            {s.optedOut ? 'Suppressed by prior cross-shipment STOP' : 'Pending language policy review'}
+            {s.optedOut ? 'No messages: customer opted out on another shipment' : 'No messages: language needs review'}
           </span>
         )}
       </div>
@@ -519,249 +542,56 @@ export function ChatLog({ s }: { s: Shipment }) {
   );
 }
 
-type Filters = {
-  reason: string;
-  lang: string;
-  brand: string;
-  status: string;
-  outcome: string;
-  date: string;
-};
-const empty: Filters = { reason: '', lang: '', brand: '', status: '', outcome: '', date: '' };
-const match = (s: Shipment, f: Filters) =>
-  (!f.brand || s.brand === f.brand) &&
-  (!f.reason || f.reason === s.reason) &&
-  (!f.lang || f.lang === s.lang) &&
-  (!f.status || f.status === tag(s)) &&
-  (!f.outcome || f.outcome === s.verified?.kind) &&
-  (!f.date || new Date(s.created + 19800000).toISOString().slice(0, 10) === f.date);
-const statuses = [
-  'Waiting',
-  'In chat',
-  'Confirming',
-  'Review',
-  'Human',
-  'Verifying',
-  'Updated',
-  'Returned',
-  'Stopped',
-  'Closed',
-  'Delivered',
-];
-
-export function Queue({
-  items,
-  s,
-  pick,
-  filter,
-  setFilter,
-}: {
-  items: Shipment[];
-  s?: Shipment;
-  pick: (id: string) => void;
-  filter: string;
-  setFilter: (v: string) => void;
-}) {
-  const [q, setQ] = useState(''),
-    [show, open] = useState(false),
-    [sortBy, setSortBy] = useState<'priority' | 'recent'>('priority'),
-    [f, setF] = useState<Filters>(empty);
-  const [draft, setDraft] = useState<Filters>(empty);
-  const allBrands = Array.from(new Set([...brands, ...items.map((v) => v.brand)]));
-  const filtered = items.filter(
-    (v) =>
-      match(v, f) &&
-      [v.name, v.awb, v.brand, v.city, v.reason]
-        .join(' ')
-        .toLowerCase()
-        .includes(q.trim().toLowerCase()),
-  );
-  const activeCount = filtered.filter((v) => !finished(v)).length;
-  const reviewCount = filtered.filter(needsReview).length;
-  const tabs = ['Active', 'All', 'Review'];
-  const shown = filtered
-    .filter((v) =>
-      filter === 'Active' ? !finished(v) : filter === 'All' || needsReview(v),
-    )
-    .slice()
-    .sort((a, b) =>
-      sortBy === 'priority'
-        ? priorityScore(b).score - priorityScore(a).score || b.changed - a.changed
-        : b.changed - a.changed,
-    );
-  const count = Object.values(f).filter(Boolean).length;
-  const fields: [keyof Filters, string, readonly string[]][] = [
-    ['reason', 'NDR reason', reasons],
-    ['lang', 'Language', languages],
-    ['brand', 'Brand', allBrands],
-    ['status', 'Status', statuses],
-    ['outcome', 'Verified outcome', actions],
-  ];
-  return (
-    <section className="queue">
-      <div className="searchBar">
-        <label className="search">
-          <Search size={15} />
-          <input
-            placeholder="Search name, AWB, brand"
-            aria-label="Search shipments"
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-          />
-          {q && (
-            <button
-              type="button"
-              aria-label="Clear search"
-              className="icon sm"
-              onClick={() => setQ('')}
-            >
-              <X />
-            </button>
-          )}
-        </label>
-        <button
-          type="button"
-          aria-label="Filter shipments"
-          title="Filter shipments"
-          className={join('icon outline', count > 0 && 'applied')}
-          onClick={() => {
-            setDraft(f);
-            open(true);
-          }}
-        >
-          <SlidersHorizontal size={15} />
-          {count > 0 && count}
-        </button>
-      </div>
-      <div className="tabs">
-        {tabs.map((t) => (
-          <button
-            type="button"
-            key={t}
-            onClick={() => setFilter(t)}
-            className={filter === t ? 'chosen' : ''}
-          >
-            {t}
-            {t === 'Active' && <span className="counter">{activeCount}</span>}
-            {t === 'Review' && reviewCount > 0 && (
-              <span className="counter warn">{reviewCount}</span>
-            )}
-          </button>
-        ))}
-        <button
-          type="button"
-          className="sortBtn"
-          title="Toggle sort order"
-          onClick={() => setSortBy(sortBy === 'priority' ? 'recent' : 'priority')}
-        >
-          <ArrowUpDown size={11} />
-          {sortBy === 'priority' ? 'Priority' : 'Recent'}
-        </button>
-      </div>
-      <div className="rows">
-        {shown.map((v) => (
-          <button
-            type="button"
-            key={v.id}
-            className={join('case', v.id === s?.id && 'selected')}
-            onClick={() => pick(v.id)}
-          >
-            <Avatar name={v.name} />
-            <div className="caseBody">
-              <div className="bar">
-                <strong>
-                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {v.name}
-                  </span>
-                </strong>
-                <time>
-                  {dateIST(v.changed) === dateIST(Date.now()) ? timeIST(v.changed) : dateIST(v.changed)}
-                </time>
-              </div>
-              <div className="bar minor">
-                <div className="minorMeta">
-                  <span className="minorText">
-                    {v.brand} · {shortReason[v.reason] || v.reason}
-                  </span>
-                  {v.attemptNo && v.attemptNo > 1 && (
-                    <span className="attemptTag">#{v.attemptNo}</span>
-                  )}
-                </div>
-              </div>
-              <div className="caseBadges">
-                <PriorityChip s={v} />
-                <Chip s={v} />
-              </div>
-            </div>
-          </button>
-        ))}
-        {!shown.length && (
-          <div className="empty">
-            <Search size={22} />
-            <b>No matching shipments</b>
-            <button
-              type="button"
-              className="soft"
-              onClick={() => {
-                setQ('');
-                setF(empty);
-                setFilter('All');
-              }}
-            >
-              Show all shipments
-            </button>
-          </div>
-        )}
-      </div>
-      {show && (
-        <Modal title="Filter shipments" close={() => open(false)}>
-          <div className="fieldgrid">
-            {fields.map(([k, l, opts]) => (
-              <Select
-                key={k}
-                value={draft[k]}
-                onChange={(v) => setDraft({ ...draft, [k]: v })}
-                label={l}
-                all="Any"
-                options={opts}
-              />
-            ))}
-            <label className="field">
-              NDR date (IST)
-              <input
-                type="date"
-                value={draft.date}
-                onChange={(e) => setDraft({ ...draft, date: e.target.value })}
-              />
-            </label>
-          </div>
-          <div className="btns">
-            <button
-              type="button"
-              className="ghost"
-              onClick={() => {
-                setF(empty);
-                open(false);
-              }}
-            >
-              Clear filters
-            </button>
-            <button
-              type="button"
-              className="primary"
-              onClick={() => {
-                setF(draft);
-                setFilter('All');
-                open(false);
-              }}
-            >
-              Apply filters
-            </button>
-          </div>
-        </Modal>
-      )}
-    </section>
-  );
+function stateLine(s: Shipment): { tone: string; title: string; text: string } {
+  const tone = statusToken(s).tone;
+  if (s.status === 'Human') {
+    const since = takeoverSince(s);
+    return {
+      tone,
+      title: 'Takeover active — bot paused',
+      text: `${since ? `Since ${timeIST(since)}. ` : ''}No automatic replies or carrier writes.`,
+    };
+  }
+  if (s.status === 'Review') return { tone, title: 'Frozen for review', text: freezeReason(s) };
+  if (s.status === 'Stopped')
+    return { tone, title: 'Opted out', text: 'Messages, reminders and calls are suppressed for this phone.' };
+  if (s.status === 'Verifying')
+    return { tone, title: 'Verifying', text: 'Reading the carrier record back before confirming.' };
+  if (s.status === 'Confirming')
+    return { tone, title: `Waiting for yes on v${s.version}`, text: s.draft?.detail || '' };
+  if (s.status === 'Returned')
+    return { tone, title: 'RTO confirmed', text: 'The customer approved the return.' };
+  if (s.status === 'Closed')
+    return {
+      tone,
+      title: s.delivered ? 'Delivered' : 'Closed',
+      text: s.delivered
+        ? 'Delivery scan received. No rescue needed.'
+        : s.closedByOperator
+          ? 'Resolved by an operator. No carrier write.'
+          : 'Closed politely. No carrier write.',
+    };
+  if (s.status === 'Updated')
+    return {
+      tone,
+      title: 'Carrier record verified',
+      text: s.optedOut
+        ? 'Customer has since opted out. No further messages.'
+        : s.delivered
+          ? 'Delivery confirmed.'
+          : s.source === 'tms'
+            ? s.verified?.detail || ''
+            : `${s.verified?.detail || ''} · awaiting delivery scan`,
+    };
+  return {
+    tone,
+    title: s.status === 'Waiting' ? 'Waiting for customer' : 'Bot active',
+    text: s.voiceCall
+      ? `Voice call ${s.voiceCall.status}.`
+      : s.reminded
+        ? 'Reminder sent. Voice call is the next step.'
+        : 'Nothing is written until the customer confirms.',
+  };
 }
 
 export function Conversation({
@@ -769,171 +599,166 @@ export function Conversation({
   back,
   more,
   busy,
+  sending,
+  slow,
   submit,
   toggle,
+  resolve,
+  reopen,
+  draft,
+  saveDraft,
+  error,
 }: {
   s: Shipment;
   back: () => void;
   more: () => void;
   busy: boolean;
+  sending: boolean;
+  slow: boolean;
   submit: (text: string, human: boolean) => Promise<boolean>;
   toggle: () => void;
+  resolve: () => void;
+  reopen: () => void;
+  draft: string;
+  saveDraft: (text: string) => void;
+  error?: (retry: () => void) => ReactNode;
 }) {
-  const [text, set] = useState('');
+  const [text, set] = useState(draft);
   const [customer, asCustomer] = useState(false);
-  const human = s.status === 'Human' && !customer;
+  const taken = s.status === 'Human';
+  const human = taken && !customer;
   const locked = finished(s) || s.status === 'Verifying';
-  const send = async (t: string) => {
-    if (t.trim() && !busy && (await submit(t.trim(), human))) set('');
+  const state = stateLine(s);
+  const write = (t: string) => {
+    set(t);
+    saveDraft(t);
   };
-  const consentLabel = s.optedOut
-    ? { cls: 'stop', text: 'STOP opt-out enforced' }
-    : s.verified
-      ? { cls: 'ok', text: `Verified v${s.version} (${s.verified.kind})` }
-      : s.draft
-        ? { cls: 'warn', text: `Consent lock v${s.version} · awaiting yes` }
-        : s.status === 'Review'
-          ? { cls: 'warn', text: 'Write paused · review' }
-          : { cls: '', text: 'Zero-write until confirmed' };
+  const send = async (t: string, typed = true) => {
+    const value = t.trim();
+    if (!value || busy) return;
+    // Clear at once; the preview bubble shows the text. Put it back if the server refuses it.
+    if (typed) write('');
+    if (!(await submit(value, human)) && typed) write(value);
+  };
+  const quick = taken || s.status === 'Review' ? [] : suggested(s);
 
   return (
-    <section className="conversation">
+    <section className={join('conversation', taken && 'isTaken')} aria-label={`Conversation with ${s.name}`}>
       <header className="person">
         <button type="button" aria-label="Back to inbox" className="icon back" onClick={back}>
           <ChevronLeft />
         </button>
-        <Avatar name={s.name} />
         <div className="personName">
-          <h3>{s.name}</h3>
+          <h2>{s.name}</h2>
           <div>
-            {s.lang} <span>·</span> {s.brand} <span>·</span>{' '}
-            <span className="mono">{s.awb}</span>
+            {s.lang} · {s.brand} · <span className="mono">{s.awb}</span>
           </div>
         </div>
         {!locked && (
-          <button
-            type="button"
-            className="outline take"
-            disabled={busy}
-            onClick={() => {
-              asCustomer(false);
-              toggle();
-            }}
-          >
-            {s.status === 'Human' ? <Bot size={15} /> : <Headset size={15} />}
-            {s.status === 'Human' ? 'Resume agent' : 'Take over'}
+          <>
+            <button
+              type="button"
+              className={taken ? 'primary takeoverBtn' : 'outline'}
+              disabled={busy}
+              onClick={() => {
+                asCustomer(false);
+                toggle();
+              }}
+            >
+              {taken ? <Bot size={14} /> : <Headset size={14} />}
+              {taken ? 'Resume bot' : 'Take over'}
+              <Kbd>T</Kbd>
+            </button>
+            <button
+              type="button"
+              className="outline"
+              disabled={busy}
+              onClick={resolve}
+              title="Close this case without a carrier write"
+            >
+              <CircleCheckBig size={14} />
+              Resolve
+              <Kbd>E</Kbd>
+            </button>
+          </>
+        )}
+        {s.status === 'Closed' && s.closedByOperator && (
+          <button type="button" className="outline" disabled={busy} onClick={reopen}>
+            <RotateCcw size={14} />
+            Reopen
           </button>
         )}
-        {locked && <Chip s={s} />}
-        <button
-          type="button"
-          className="icon mobileOnly"
-          onClick={more}
-          aria-label="Shipment details"
-        >
+        <button type="button" className="icon mobileOnly" onClick={more} aria-label="Shipment details">
           <Info />
         </button>
       </header>
-      <div className="guardStrip" aria-label="Zero-trust guardrail status">
-        <span className="guardPill ok">
-          <EyeOff />
-          PII Masked
-        </span>
-        <span className="guardPill ok">
-          <ShieldCheck />
-          No-Promise Guard
-        </span>
-        <span className={join('guardPill', consentLabel.cls)}>
-          <Lock />
-          {consentLabel.text}
-        </span>
-        <span className={join('guardPill', s.source === 'tms' && 'ok')}>
-          {s.source === 'tms' ? 'Live TMS Sync' : 'Demo Ledger'}
-        </span>
+      <div className={'stateLine ' + state.tone} role="status">
+        <b>{state.title}</b>
+        <span>{state.text}</span>
       </div>
-      <ChatLog s={s} />
+      <ChatLog s={s} sending={sending} />
+      {error?.(() => void send(text))}
+      {slow && (
+        <div className="slowNote" role="status">
+          <LoaderCircle size={14} className="spin" />
+          Still working. TMS calls are limited to 28 a minute, so this can take up to a minute.
+        </div>
+      )}
       {locked ? (
         <div className="closed">
-          <ShieldCheck size={17} />
-          {s.optedOut
-            ? 'Opted out. Cross-shipment reminders & calls suppressed.'
-            : s.status === 'Verifying'
-              ? 'Verifying TMS record via read-back…'
-              : s.delivered
-                ? 'Delivery confirmed'
-                : s.status === 'Returned'
-                  ? 'Return (RTO) confirmed'
-                  : s.status === 'Closed'
-                    ? 'Chat closed politely — zero carrier changes'
-                    : s.source === 'tms'
-                      ? 'Verified in live TMS.'
-                      : 'Change verified in ledger. Awaiting delivery scan.'}
+          <ShieldCheck size={15} />
+          {s.status === 'Verifying' ? 'Locked while the carrier record is checked' : 'This conversation is closed'}
         </div>
       ) : (
         <div className={join('compose', human && 'operatorMode')}>
-          <div className="suggest">
-            {s.status === 'Human' ? (
-              <>
-                {human && (
-                  <span className="operatorModeBadge">
-                    <Headset size={12} />
-                    Operator reply mode
-                  </span>
-                )}
-                <button
-                  type="button"
-                  className="soft"
-                  onClick={() => {
-                    asCustomer(!customer);
-                    set('');
-                  }}
-                >
-                  {human ? 'Switch to customer view' : 'Switch to operator reply'}
-                </button>
-              </>
-            ) : s.status === 'Review' ? (
-              <span>Automation paused for safety. Click Take over to respond.</span>
-            ) : (
-              suggested(s).map((t) => (
-                <button type="button" key={t} disabled={busy} onClick={() => send(t)}>
-                  {t}
-                </button>
-              ))
-            )}
-          </div>
+          {taken ? (
+            <div className="segmented" role="group" aria-label="Reply as">
+              <button type="button" className={human ? 'on' : ''} aria-pressed={human} onClick={() => asCustomer(false)}>
+                Reply as operator
+              </button>
+              <button type="button" className={human ? '' : 'on'} aria-pressed={!human} onClick={() => asCustomer(true)}>
+                Simulate customer
+              </button>
+            </div>
+          ) : s.status === 'Review' ? (
+            <p className="composeHint">Take over to reply. Text sent now is recorded as the customer.</p>
+          ) : (
+            quick.length > 0 && (
+              <div className="suggest" role="group" aria-label="Simulated customer replies">
+                {quick.map((t) => (
+                  <button type="button" key={t} lang={langTag(t)} disabled={busy} onClick={() => void send(t, false)}>
+                    {t}
+                  </button>
+                ))}
+              </div>
+            )
+          )}
           <form
             onSubmit={(e) => {
               e.preventDefault();
               void send(text);
             }}
           >
-            <div className="write">
-              {human ? <Headset size={16} /> : <UserRound size={16} />}
-              <input
-                maxLength={500}
-                value={text}
-                aria-label={human ? 'Reply as operator' : 'Reply as customer'}
-                onChange={(e) => set(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                    e.preventDefault();
-                    if (text.trim() && !busy) void send(text);
-                  }
-                }}
-                placeholder={
-                  human
-                    ? 'Reply as operator (policy-checked)…'
-                    : 'Type a customer message (EN, Hinglish, हिन्दी, தமிழ்)…'
-                }
-              />
-            </div>
+            <input
+              id="reply"
+              maxLength={500}
+              value={text}
+              autoComplete="off"
+              aria-label={human ? 'Reply as operator' : 'Reply as customer'}
+              onChange={(e) => write(e.target.value)}
+              onKeyDown={(e) => {
+                // Enter while composing Hindi or Tamil picks a candidate; it must not send.
+                if (e.key === 'Enter' && e.nativeEvent.isComposing) e.preventDefault();
+              }}
+              placeholder={human ? 'Reply as operator' : 'Simulate a customer message'}
+            />
             <button
               type="submit"
               className="primary send"
               disabled={busy || !text.trim()}
               aria-label="Send message"
             >
-              <Send />
+              {sending ? <LoaderCircle className="spin" /> : <Send />}
             </button>
           </form>
         </div>
