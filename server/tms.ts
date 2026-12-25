@@ -1,3 +1,4 @@
+import { type Diff } from '../domain/model.ts';
 import { Problem } from './store.ts';
 
 export const DEFAULT_TMS_BASE_URL = 'https://d2fx6o52qv8n2b.cloudfront.net';
@@ -434,9 +435,38 @@ export function mapTmsLanguage(lang?: string | null) {
   }
 }
 
+// Ignores case, spacing and punctuation, but no letter, digit or vowel sign.
+const plain = (v?: string | number | null) =>
+  String(v ?? '')
+    .normalize('NFC')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ')
+    .trim();
+
+type AddressChoice = { kind: string; detail?: string; pin?: string; street?: string; landmark?: string };
+
+// Which approved address fields the TMS record does not hold. The ADDRESS_UPDATED status alone
+// proves nothing: it is still set from an earlier change when a later write is lost.
+export function addressMismatch(shipment: TmsShipment, choice: AddressChoice): Diff[] {
+  const on = shipment.address;
+  const landmark = choice.landmark || (choice.kind === 'Landmark' ? choice.detail : undefined);
+  const approved: [string, string | undefined, string | undefined][] = [
+    ['Address', choice.street, on?.line1],
+    ['Landmark', landmark, on?.landmark],
+    ['PIN', choice.pin, on?.pincode],
+  ];
+  return approved
+    .filter(([, want, got]) => want && plain(want) !== plain(got))
+    .map(([field, want, got]) => ({
+      field: field + ' (approved → recorded)',
+      before: want,
+      after: got ? String(got) : 'None',
+    }));
+}
+
 export function verifyTmsStateMatches(
   shipment: TmsShipment,
-  choice: { kind: string; day?: string; slot?: string; pin?: string; street?: string; landmark?: string },
+  choice: AddressChoice & { day?: string; slot?: string },
 ): boolean {
   if (choice.kind === 'Reschedule') {
     const expectedSlot = tmsSlotName(choice.slot);
@@ -446,27 +476,8 @@ export function verifyTmsStateMatches(
       (shipment.next_attempt?.slot || '').toLowerCase() === expectedSlot
     );
   }
-  if (choice.kind === 'Address') {
-    if (choice.pin && shipment.address?.pincode && shipment.address.pincode !== choice.pin) return false;
-    const streetMatches =
-      !choice.street ||
-      !shipment.address?.line1 ||
-      shipment.address.line1.trim().toLowerCase() === choice.street.trim().toLowerCase();
-    return (
-      shipment.status === 'ADDRESS_UPDATED' ||
-      (!!choice.pin && shipment.address?.pincode === choice.pin && streetMatches)
-    );
-  }
-  if (choice.kind === 'Landmark') {
-    return (
-      shipment.status === 'ADDRESS_UPDATED' ||
-      Boolean(
-        choice.landmark &&
-          shipment.address?.landmark &&
-          shipment.address.landmark.toLowerCase().includes(choice.landmark.toLowerCase()),
-      )
-    );
-  }
+  if (choice.kind === 'Address' || choice.kind === 'Landmark')
+    return addressMismatch(shipment, choice).length === 0;
   if (choice.kind === 'Prepaid') {
     return (
       (shipment.payment_mode || '').toUpperCase().includes('PREPAID') ||

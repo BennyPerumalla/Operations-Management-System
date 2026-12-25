@@ -14,6 +14,7 @@ import { type RegressionCase } from '../domain/intelligence.ts';
 import {
   TmsClient,
   tmsSlotName,
+  addressMismatch,
   verifyTmsStateMatches,
   DEFAULT_TMS_BASE_URL,
   type TmsShipment,
@@ -101,6 +102,19 @@ export function applyRemote(s: Shipment, remote: Partial<TmsShipment>): Diff[] {
 const tmsRejected = (err: unknown) =>
   err instanceof Problem && err.code >= 400 && err.code < 500 && err.code !== 429;
 const reasonText = (err: unknown) => (err instanceof Error ? err.message.slice(0, 120) : 'Network error').replace(/[.\s]*$/, '.');
+
+function logMismatch(s: Shipment, remote: TmsShipment, draft: Choice) {
+  const diff = draft.kind === 'Address' || draft.kind === 'Landmark' ? addressMismatch(remote, draft) : [];
+  log(
+    s,
+    Date.now(),
+    'Carrier mismatch',
+    diff.length
+      ? 'TMS holds a different address. Operator check needed.'
+      : `TMS status=${remote.status}. Operator check needed.`,
+    diff.length ? diff : undefined,
+  );
+}
 
 export class Store {
   db: D1Database;
@@ -405,7 +419,7 @@ export class Store {
           verified(s, structuredClone(draft), Date.now());
         } else {
           s.status = 'Review';
-          log(s, Date.now(), 'Carrier mismatch', `TMS status=${recheck.status}. Operator check needed.`);
+          logMismatch(s, recheck, draft);
         }
       } catch (err) {
         s.status = 'Review';
@@ -418,7 +432,7 @@ export class Store {
       }
     } else {
       s.status = 'Review';
-      log(s, Date.now(), 'Carrier mismatch', `TMS status=${remote.status}. Operator check needed.`);
+      logMismatch(s, remote, draft);
     }
 
     await this.save(tenant, s, rev);

@@ -92,7 +92,7 @@ Returns aggregate PII-free operational KPIs across the instance:
 | `POST` | `/api/tms/sync` | `Bearer <key>` | Paginated pull from `GET /v1/ndr?status=open` (respects 28 req/min limiter & skips opted-out phones). |
 | `POST` | `/api/tms/create-ndr` | `Bearer <key>` | Calls `POST /v1/sandbox/ndr` and ingests the created NDR. |
 | `POST` | `/api/tms/refresh` | `Bearer <key>` | Calls `GET /v1/shipments/{awb}` and syncs live status, address, payment link, and delivery scan. |
-| `POST` | `/api/tms/check-pincode` | `Bearer <key>` | Verifies a 4–6 digit pincode live against `GET /v1/pincodes/{pin}` (with in-flight deduplication & TTL cache). |
+| `POST` | `/api/tms/check-pincode` | `Bearer <key>` | Verifies a 4–6 digit pincode live against `GET /v1/pincodes/{pin}` (with in-flight deduplication & TTL cache). `source` is `tms`, or `offline` when a demo workspace cannot reach the TMS. Pass `caseId` to record the result on that case. |
 | `POST` | `/api/webhooks/tms` | `Bearer <key>` | Receives `ndr.created` events pushed by the TMS webhook. Ignored non-NDR events return `{"received": true, "ignored": true}`. |
 
 ---
@@ -104,20 +104,22 @@ All require `Authorization: Bearer <workspace_key>`.
 | Method | Path | Request Fields | Purpose |
 | --- | --- | --- | --- |
 | `POST` | `/api/demo` | `{ empty?: boolean }` | Creates an optional isolated demo workspace (`sim_...`). |
-| `POST` | `/api/inbox` | `{}` | Lists up to 120 workspace cases (auto-runs due reminders & safe read-only TMS reconciliation on `Verifying` cases), policies, and live flags. |
+| `POST` | `/api/inbox` | `{}` | Lists up to 120 workspace cases (auto-runs due reminders & safe read-only TMS reconciliation on `Verifying` cases), policies, and live flags. Open cases come first; `total` is the full workspace count. |
 | `POST` | `/api/chat` | `{ id, text, version }` | Sends a customer turn with optimistic concurrency check (`409` on stale proposal version). |
-| `POST` | `/api/operator` | `{ id, action: "toggle"\|"reply"\|"scan"\|"voice", text? }` | Human takeover toggle, policy-checked operator reply, demo delivery scan, or outbound voice escalation. |
+| `POST` | `/api/operator` | `{ id, action: "toggle"\|"reply"\|"resolve"\|"reopen"\|"scan"\|"voice", text?, control?: "operator"\|"agent" }` | Human takeover toggle, policy-checked operator reply, close without a carrier write (and undo), delivery scan, or outbound voice escalation. `control` names who should hold the case after a toggle; a stale request gets `409`. |
 | `POST` | `/api/rules` | `{ rules: Record<Brand, Policy> }` | Updates per-brand tone, allowed actions, allowed languages, and reminder delay (`Default` fallback included). |
 | `POST` | `/api/replay` | `{ scenario: "lost"\|"wrong"\|"change"\|"stop"\|"takeover" }` | Runs an isolated safety drill and verifies exact carrier receipt count. |
 | `POST` | `/api/regressions` | `{ action: "list"\|"create"\|"run"\|"delete", ... }` | Anonymizes any inbox incident into a regression test and replays the full suite. |
-| `POST` | `/api/export` | `{}` | Returns a formula-safe, PII-masked CSV export (`filename`, `rows`, `csv`). |
+| `POST` | `/api/export` | `{}` | Returns a formula-safe, PII-masked CSV export of every case (`filename`, `rows`, `csv`). |
 
 ## 5. Error Codes
+
+Errors return `{ "error": "..." }`. Outside the evaluation routes they may also carry `code` (`policy_blocked`, `session_expired`, `quota`, `tms_rate_limited`, `tms_unavailable`, `tms_rejected`) and, on `429`, `retry_after` in seconds.
 
 | Status | Meaning |
 | --- | --- |
 | `400` | Invalid JSON or Zod validation failure |
-| `401` | Missing or unknown workspace authorization |
+| `401` | Missing or unknown workspace (`session_expired`), or a key the TMS refused (`tms_rejected`) |
 | `404` | Unknown route, conversation ID, or disabled eval API |
 | `405` | Wrong HTTP method |
 | `409` | Optimistic lock conflict (stale proposal version / locked case / opted-out voice block) |

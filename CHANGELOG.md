@@ -1,5 +1,27 @@
 # Changelog — Relay NDR Rescue
 
+## 2026-12-25 — Console redesign, state integrity & fault coverage
+
+### Console
+- New design tokens in `app/globals.css`: colour is reserved for case status (Rescued, Review, Takeover, Opted out, RTO); everything else is ink, white and hairlines.
+- Inbox triage: sticky search and filters, SLA clock (2-hour pilot target), attempt and priority tags, and keyboard control (`J`/`K`, `Enter`, `T`, `E`, `/`, `F`, `?`).
+- Resolve without a carrier write, with Undo. Before and after values in the timeline for address, PIN, slot and payment.
+- Optimistic updates that roll back with the exact server error. One request at a time, loading skeletons, and drafts that survive polling and case switches.
+
+### Fixed
+- An address change counted as verified on the `ADDRESS_UPDATED` status alone. Street, landmark and PIN must now all match the TMS record.
+- Replay drills and "tomorrow" quick replies failed on Saturdays, because tomorrow was a Sunday.
+- A TMS that rejected its key dropped the operator into a new demo workspace.
+- Concurrent TMS calls could exceed 28 per minute after a wait.
+- Parcels delivered or opted out in the TMS kept their reminders in Relay.
+- Zero-width characters bypassed the operator policy check.
+- A stale tab could resume the bot during a takeover, and voice calls could be sent twice.
+- CSV export stopped at 120 rows and garbled Hindi and Tamil in Excel.
+- Polling discarded unsaved Brand Rules.
+
+### Tests
+- `tests/console.test.mjs` and `tests/mock-tms.mjs` (new). `npm test` is `71 / 71` and no longer depends on the weekday.
+
 ## 2026-12-22 — Modern UI Redesign, USP Showcase & Verification Hardening
 
 ### Unique Selling Point Showcase (`#why-relay`)

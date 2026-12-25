@@ -74,10 +74,12 @@ export function mockTms() {
     calls.push({ method: req.method, path: url.pathname, idem: req.headers['idempotency-key'] });
 
     let drop = false;
+    let ignore = false; // answer 200 but save nothing
     if (fault && fault.count > 0 && url.pathname.includes(fault.match)) {
       fault.count--;
       if (fault.mode === '429') return send(429, { error: 'Too many requests' }, { 'Retry-After': '1' });
       if (fault.mode === 'drop') drop = true;
+      else if (fault.mode === 'ignore') ignore = true;
       else return send(Number(fault.mode), { error: `Injected HTTP ${fault.mode}` });
     }
     if (url.pathname === '/v1/sandbox/tenants')
@@ -106,7 +108,7 @@ export function mockTms() {
     if (!s) return send(404, { error: 'Unknown shipment' });
     if (action && req.method === 'POST') {
       const idem = req.headers['idempotency-key'];
-      if (!seen.has(idem)) {
+      if (!ignore && !seen.has(idem)) {
         write(s, action, body);
         seen.set(idem, action);
       }

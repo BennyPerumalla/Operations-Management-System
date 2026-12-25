@@ -9,7 +9,7 @@ import { localStore } from '../sqlite.mjs';
 import { api } from '../server/api.ts';
 import { processDue } from '../server/reminders.mjs';
 import { Store } from '../server/store.ts';
-import { TmsClient, clearTmsCaches } from '../server/tms.ts';
+import { TmsClient, addressMismatch, clearTmsCaches, verifyTmsStateMatches } from '../server/tms.ts';
 import { begin, reopenCase, resolveCase, takeover, turn } from '../domain/agent.ts';
 import { slaState } from '../domain/intelligence.ts';
 import { defaults, languages } from '../domain/model.ts';
@@ -107,6 +107,63 @@ test('A lost write response is read back, written once, and shown as a before an
   assert.equal(tms.writes().length, sent + 1);
   assert.equal(done.currentAddress.pincode, '411014');
   assert.deepEqual(ui.latestDiff(done), proposal.diff);
+});
+
+// The parcel already carries ADDRESS_UPDATED from an earlier change, so status proves nothing.
+async function secondAddressChange(fault) {
+  const w = await connected();
+  const s = await fresh('ADDRESS_ISSUE')(w);
+  const parcel = tms.shipments.get(s.awb);
+  parcel.status = 'ADDRESS_UPDATED';
+  const asked = await w.call('chat', { id: s.id, version: 0, text: 'House 14, Lane 3, near City Mall, Pune 411001' });
+  const sent = tms.writes().length;
+  tms.setFault({ match: '/address', ...fault });
+  const done = (await w.call('chat', { id: s.id, version: asked.body.s.version, text: 'Yes' })).body.s;
+  tms.setFault(null);
+  return { done, parcel, writes: tms.writes().length - sent };
+}
+
+test('A failed write is resent, not confirmed, when an older address update is still on the record', async () => {
+  const { done, parcel, writes } = await secondAddressChange({ mode: '500' });
+  assert.equal(done.status, 'Updated');
+  assert.ok(labels(done).includes('Idempotent retry'));
+  assert.equal(writes, 1);
+  assert.equal(parcel.address.line1, 'House 14, Lane 3');
+});
+
+test('A TMS that says yes but keeps the old address goes to review with both values', async () => {
+  const { done, writes } = await secondAddressChange({ mode: 'ignore', count: 9 });
+  assert.equal(writes, 0);
+  assert.equal(done.status, 'Review');
+  assert.ok(!done.verified);
+  const event = done.events.findLast((e) => e.label === 'Carrier mismatch');
+  assert.equal(event.note, 'TMS holds a different address. Operator check needed.');
+  assert.deepEqual(event.diff.map((d) => d.field), ['Address (approved → recorded)', 'Landmark (approved → recorded)']);
+  assert.equal(event.diff[0].before, 'House 14, Lane 3');
+  assert.match(event.diff[0].after, /Old Mill Road/);
+});
+
+test('An address counts as verified only when street, landmark and PIN all match', () => {
+  const choice = { kind: 'Address', street: 'Flat 12/3, MG Road', landmark: 'City Mall', pin: '560038' };
+  const on = { line1: 'Flat 12/3, MG Road', landmark: 'City Mall', pincode: '560038' };
+  const check = (address, c = choice) =>
+    verifyTmsStateMatches({ awb: 'X', status: 'ADDRESS_UPDATED', address }, c);
+  assert.equal(check(on), true);
+  assert.equal(check({ ...on, line1: ' flat 12/3  MG ROAD ' }), true);
+  assert.equal(check({ ...on, line1: 'Flat 1/23, MG Road' }), false);
+  assert.equal(check({ ...on, landmark: 'City Mall 2' }), false);
+  assert.equal(check({ ...on, pincode: '560001' }), false);
+  assert.equal(check({ line1: on.line1, pincode: on.pincode }), false);
+  assert.equal(check(undefined), false);
+  // A landmark the customer never mentioned is not theirs to approve.
+  assert.equal(check({ ...on, landmark: 'Old Temple' }, { ...choice, landmark: undefined }), true);
+
+  const temple = { kind: 'Landmark', detail: 'கோவில்', landmark: 'கோவில்' };
+  assert.equal(check({ landmark: 'கோவில்' }, temple), true);
+  assert.equal(check({ landmark: 'கோவல்' }, temple), false); // one vowel sign differs
+  assert.deepEqual(addressMismatch({ awb: 'X', status: 'ADDRESS_UPDATED', address: {} }, temple), [
+    { field: 'Landmark (approved → recorded)', before: 'கோவில்', after: 'None' },
+  ]);
 });
 
 test('A lost payment-mode response still records the payment link', async () => {
