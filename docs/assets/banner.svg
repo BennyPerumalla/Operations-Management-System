@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 300" role="img" aria-label="Relay. Failed deliveries, rerouted.">
+  <rect width="1200" height="300" rx="16" fill="#0B0F19"/>
+  <g fill="none" stroke="#1E293B" stroke-width="2">
+    <path d="M760 70h180l50 50-60 58 72 72h120"/>
+    <path d="M760 110h160l12 12-60 56 72 72"/>
+  </g>
+  <path d="M760 90h170l31 31-60 57 72 72h149" fill="none" stroke="#818CF8" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="760" cy="90" r="8" fill="#0B0F19" stroke="#818CF8" stroke-width="4"/>
+  <circle cx="1122" cy="250" r="8" fill="#818CF8"/>
+  <g transform="translate(72 84) scale(3)">
+    <rect width="24" height="24" rx="6" fill="#4F46E5"/>
+    <path d="M7.5 17.5v-11H13l3.2 3.2-3.8 3.6 4.3 4.2" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <g font-family="Inter, 'Segoe UI', system-ui, -apple-system, Helvetica, Arial, sans-serif">
+    <text x="168" y="140" font-size="58" font-weight="700" fill="#fff">Relay</text>
+    <text x="72" y="210" font-size="27" font-weight="600" fill="#E2E8F0">Failed deliveries, rerouted.</text>
+    <text x="72" y="244" font-size="18" fill="#94A3B8">English · Hinglish · हिन्दी · தமிழ்</text>
+  </g>
+</svg>
