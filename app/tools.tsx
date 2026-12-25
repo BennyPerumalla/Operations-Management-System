@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import {
   Check,
   ShieldCheck,
@@ -10,7 +10,6 @@ import {
   Ban,
   Unplug,
   Play,
-  Settings2,
   RotateCcw,
   Trash2,
   Bug,
@@ -18,8 +17,6 @@ import {
   RefreshCw,
   Download,
   MapPin,
-  CheckCircle2,
-  XCircle,
   type LucideIcon,
 } from 'lucide-react';
 import {
@@ -33,7 +30,11 @@ import {
   join,
   duration,
   Modal,
+  ConfirmButton,
+  ErrorNotice,
+  Skeleton,
 } from './view';
+import { langTag, toNotice, type Notice } from './logic';
 import {
   type Rules,
   type Shipment,
@@ -133,14 +134,17 @@ export function Lab({
   const [kind, select] = useState('lost'),
     [result, show] = useState<Run | null>(null),
     [passedMap, setPassedMap] = useState<Record<string, boolean>>({}),
-    [regressions, setRegressions] = useState<RegressionCase[]>([]),
+    [regressions, setRegressions] = useState<RegressionCase[] | null>(null),
+    [listError, setListError] = useState<Notice | null>(null),
     [regSummary, setRegSummary] = useState('');
 
-  useEffect(() => {
+  const load = useCallback(() => {
+    setListError(null);
     api('regressions', { action: 'list' })
       .then((r) => setRegressions(r.regressions || []))
-      .catch(() => {});
+      .catch((e) => setListError(toNotice(e)));
   }, [api]);
+  useEffect(load, [load]);
 
   const currentDrill = drills.find(([id]) => id === kind) || drills[0];
 
@@ -149,7 +153,7 @@ export function Lab({
       const r = (await api('replay', { scenario: kind })) as Run;
       show(r);
       setPassedMap((prev) => ({ ...prev, [kind]: r.passed }));
-      onToast?.(r.passed ? `Drill "${currentDrill[1]}" passed` : `Drill "${currentDrill[1]}" flagged mismatch`);
+      onToast?.(`Drill "${currentDrill[1]}" ${r.passed ? 'passed' : 'FAILED'}: ${r.writes} of ${r.expected} expected writes`);
     });
 
   const runRegressions = () =>
@@ -184,12 +188,15 @@ export function Lab({
                 show(null);
               }}
             >
-              <I size={17} style={{ marginTop: 2 }} />
-              <span style={{ flex: 1 }}>
-                <b style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+              <I size={15} />
+              <span>
+                <b>
                   {name}
-                  {passedMap[id] === true && <CheckCircle2 size={14} color="var(--accent)" />}
-                  {passedMap[id] === false && <XCircle size={14} color="var(--red-fg)" />}
+                  {id in passedMap && (
+                    <span className={'tag ' + (passedMap[id] ? 'rescued' : 'rto')}>
+                      {passedMap[id] ? 'Pass' : 'Fail'}
+                    </span>
+                  )}
                 </b>
                 <small>{hint}</small>
               </span>
@@ -198,16 +205,13 @@ export function Lab({
           <button
             type="button"
             className="primary full"
-            style={{ marginTop: 10 }}
             disabled={busy}
             onClick={run}
           >
             {busy ? <LoaderCircle className="spin" /> : result ? <RotateCcw /> : <Play />}
             {busy ? 'Running drill…' : result ? 'Run again' : 'Run replay drill'}
           </button>
-          <p className="note" style={{ margin: '6px 4px 0', fontSize: '0.75rem' }}>
-            Uses an isolated shipment so drills never pollute inbox metrics.
-          </p>
+          <p className="note">Drills use an isolated shipment, so inbox metrics stay clean.</p>
         </aside>
         {result ? (
           <>
@@ -245,7 +249,7 @@ export function Lab({
                   <b>Idempotency ledger</b>
                   <ShieldCheck size={15} />
                 </div>
-                <p style={{ marginTop: 8 }}>
+                <p>
                   <b>Approved:</b> {result.s.signed ? result.s.draft?.slot || result.s.draft?.kind : 'None'}
                 </p>
                 <p>
@@ -271,10 +275,6 @@ export function Lab({
         ) : (
           <div className="labPreview">
             <div>
-              <span className="guardPill ok" style={{ marginBottom: 10 }}>
-                <ShieldCheck />
-                Fault-Injection Scenario · {currentDrill[1]}
-              </span>
               <h2>
                 {kind === 'lost'
                   ? 'Can two confirmations create two deliveries?'
@@ -286,21 +286,20 @@ export function Lab({
                         ? 'Does a late “Haan” ever override STOP?'
                         : 'Who controls the write when an operator takes over?'}
               </h2>
-              <p style={{ marginTop: 8, maxWidth: 620 }}>{currentDrill[2]}</p>
+              <p>{currentDrill[2]}</p>
             </div>
             <div className="labPreviewGrid">
               {currentDrill[4].map((step, i) => (
                 <div className="stepMini" key={i}>
-                  <span>Step 0{i + 1}</span>
-                  <strong>{i === 0 ? 'Trigger' : i === 1 ? 'Fault / Event' : 'Assertion'}</strong>
+                  <strong>{i === 0 ? 'Trigger' : i === 1 ? 'Fault' : 'Must hold'}</strong>
                   <p>{step}</p>
                 </div>
               ))}
             </div>
-            <div className="row" style={{ gap: 12, flexWrap: 'wrap' }}>
+            <div className="row">
               <button type="button" className="primary" disabled={busy} onClick={run}>
                 <Play size={15} />
-                Run “{currentDrill[1]}” drill now
+                Run “{currentDrill[1]}” drill
               </button>
               <span className="guardPill">
                 Expected: {kind === 'wrong' ? 'Hold for Review' : kind === 'lost' || kind === 'change' ? '1 Evening write' : '0 writes'}
@@ -311,38 +310,38 @@ export function Lab({
       </div>
 
       <section className="contentbox padded">
-        <div className="bar" style={{ flexWrap: 'wrap', gap: 10 }}>
+        <div className="bar">
           <div>
-            <h3>Self-healing incident regression suite</h3>
-            <p className="cardLead" style={{ marginBottom: 0 }}>
-              Convert any operator-caught mistake from the Inbox into an anonymized release-gate
-              test.
+            <h3>Incident regression suite</h3>
+            <p className="cardLead">
+              Turn a mistake an operator caught in the Inbox into an anonymized release-gate test.
             </p>
           </div>
           <button
             type="button"
             className="primary"
-            disabled={busy || !regressions.length}
+            disabled={busy || !regressions?.length}
             onClick={runRegressions}
           >
             <Play size={14} />
-            Run all ({regressions.length})
+            Run all ({regressions?.length ?? 0})
           </button>
         </div>
         {regSummary && (
-          <p className="note" style={{ marginTop: 10, color: 'var(--accent)', fontWeight: 600 }}>
+          <p className="resultLine" role="status">
             {regSummary}
           </p>
         )}
-        {regressions.length === 0 ? (
-          <div className="receipt" style={{ marginTop: 14, marginBottom: 0 }}>
-            <p style={{ margin: 0 }}>
-              No custom incident tests saved yet. Open any shipment in the <b>Inbox</b> and click{' '}
-              <b>Create regression test</b> to build your release gate.
-            </p>
-          </div>
+        {listError ? (
+          <ErrorNotice notice={listError} dismiss={() => setListError(null)} retry={load} />
+        ) : !regressions ? (
+          <Skeleton rows={2} label="Loading regression tests" />
+        ) : regressions.length === 0 ? (
+          <p className="emptyLine">
+            No tests saved yet. Open a shipment in the Inbox and choose <b>Regression test</b>.
+          </p>
         ) : (
-          <div style={{ overflowX: 'auto', marginTop: 12 }}>
+          <div className="tableWrap">
             <table>
               <thead>
                 <tr>
@@ -357,8 +356,8 @@ export function Lab({
                 {regressions.map((r) => (
                   <tr key={r.id}>
                     <td>
-                      <b style={{ color: 'var(--fg)' }}>{r.name}</b>
-                      <div className="muted" style={{ fontSize: '0.75rem' }}>
+                      <b>{r.name}</b>
+                      <div className="muted">
                         {r.sourceAwbMasked} · Observed: {r.wrongOutcome}
                       </div>
                     </td>
@@ -372,22 +371,23 @@ export function Lab({
                     </td>
                     <td>
                       {r.lastRun ? (
-                        <span className={'chip ' + (r.lastRun.passed ? 'green' : 'red')}>
+                        <span className={'tag ' + (r.lastRun.passed ? 'rescued' : 'rto')}>
                           {r.lastRun.passed ? 'Pass' : `Fail (${r.lastRun.actualAction})`}
                         </span>
                       ) : (
-                        <span className="chip grey">Not run</span>
+                        <span className="tag idle">Not run</span>
                       )}
                     </td>
                     <td>
-                      <button
-                        type="button"
+                      <ConfirmButton
                         className="icon sm"
-                        aria-label="Delete regression test"
-                        onClick={() => removeReg(r.id)}
+                        label={`Delete regression test ${r.name}`}
+                        confirmText="Delete?"
+                        disabled={busy}
+                        onConfirm={() => void removeReg(r.id)}
                       >
                         <Trash2 size={14} />
-                      </button>
+                      </ConfirmButton>
                     </td>
                   </tr>
                 ))}
@@ -400,66 +400,42 @@ export function Lab({
   );
 }
 
-const langPalette = ['#066651', '#2563a6', '#c26d18', '#6f4bb8'];
-
-function LanguageDonut({ items }: { items: Shipment[] }) {
+function LanguageBars({ items }: { items: Shipment[] }) {
   const real = items.filter((c) => c.kind !== 'replay');
-  const total = real.length || 1;
-  const counts = languages.map((lang, i) => ({
-    lang,
-    count: real.filter((c) => c.lang === lang).length,
-    color: langPalette[i],
-  }));
-  const r = 46;
-  const circ = 2 * Math.PI * r;
-  let offset = 0;
-
   return (
-    <div className="donutWrap">
-      <svg width={120} height={120} viewBox="0 0 120 120" role="img" aria-label="Language distribution chart">
-        <circle cx={60} cy={60} r={r} fill="none" stroke="#e9efec" strokeWidth={16} />
-        {counts.map((c) => {
-          const dash = (c.count / total) * circ;
-          const el = (
-            <circle
-              key={c.lang}
-              cx={60}
-              cy={60}
-              r={r}
-              fill="none"
-              stroke={c.color}
-              strokeWidth={16}
-              strokeDasharray={`${dash} ${circ - dash}`}
-              strokeDashoffset={-offset}
-              transform="rotate(-90 60 60)"
-            />
-          );
-          offset += dash;
-          return el;
-        })}
-        <text x={60} y={58} textAnchor="middle" fontSize={18} fontWeight={700} fill="#101e18">
-          {real.length}
-        </text>
-        <text x={60} y={73} textAnchor="middle" fontSize={10} fill="var(--muted)">
-          cases
-        </text>
-      </svg>
-      <div className="donutLegend">
-        {counts.map((c) => (
-          <div className="legendRow" key={c.lang}>
-            <span className="legendDot" style={{ background: c.color }} />
-            <span>{c.lang}</span>
-            <b>
-              {c.count} <small>({Math.round((c.count / total) * 100)}%)</small>
-            </b>
+    <>
+      {languages.map((lang) => {
+        const count = real.filter((c) => c.lang === lang).length;
+        const share = Math.round((100 * count) / (real.length || 1));
+        return (
+          <div key={lang} className="funnel">
+            <div className="bar">
+              <span>{lang}</span>
+              <b>
+                {count} <small>({share}%)</small>
+              </b>
+            </div>
+            <div className="track">
+              <div style={{ width: share + '%' }} />
+            </div>
           </div>
-        ))}
-      </div>
-    </div>
+        );
+      })}
+    </>
   );
 }
 
-export function Analytics({ items, onExport }: { items: Shipment[]; onExport?: () => void }) {
+export function Analytics({
+  items,
+  total,
+  busy,
+  onExport,
+}: {
+  items: Shipment[];
+  total: number;
+  busy: boolean;
+  onExport: () => void;
+}) {
   const m = metrics(items);
   const [volume, setVolume] = useState(2000);
   const [rate, setRate] = useState(40);
@@ -477,15 +453,14 @@ export function Analytics({ items, onExport }: { items: Shipment[]; onExport?: (
         <section className="contentbox padded">
           <div className="bar">
             <h3>Delivery rescue funnel</h3>
-            {onExport && (
-              <button type="button" className="outline" onClick={onExport}>
-                <Download size={14} />
-                Export CSV
-              </button>
-            )}
+            <button type="button" className="outline" disabled={busy || !total} onClick={onExport}>
+              <Download size={14} />
+              Export all {total} as CSV
+            </button>
           </div>
           <p className="cardLead">
-            Each shipment counts once. Live TMS updates verify directly against the carrier API.
+            Each shipment counts once.
+            {total > items.length && ` Figures cover the ${items.length} loaded cases of ${total}.`}
           </p>
           {(
             [
@@ -498,7 +473,7 @@ export function Analytics({ items, onExport }: { items: Shipment[]; onExport?: (
             <div key={k} className="funnel">
               <div className="bar">
                 <span>{k}</span>
-                <b className="tabular">
+                <b>
                   {n} <small>({m.total ? Math.round((100 * n) / m.total) : 0}%)</small>
                 </b>
               </div>
@@ -532,15 +507,15 @@ export function Analytics({ items, onExport }: { items: Shipment[]; onExport?: (
           <p className="cardLead">
             Dynamic detection &amp; native templates across all four pilot languages.
           </p>
-          <LanguageDonut items={items} />
-          <div className="countbar" style={{ gridTemplateColumns: '1fr 1fr' }}>
+          <LanguageBars items={items} />
+          <div className="countbar two">
             <div>
               <small>Official public eval pack</small>
-              <b style={{ color: 'var(--accent)' }}>300 / 300 (100%)</b>
+              <b>300 / 300 (100%)</b>
             </div>
             <div>
               <small>Local inference fee / turn</small>
-              <b style={{ color: 'var(--accent)' }}>₹0.00</b>
+              <b>₹0.00</b>
             </div>
           </div>
         </section>
@@ -551,7 +526,7 @@ export function Analytics({ items, onExport }: { items: Shipment[]; onExport?: (
             Rescue rate equals non-RTO verified or delivered shipments divided by contacted
             shipments.
           </p>
-          <div style={{ overflowX: 'auto' }}>
+          <div className="tableWrap">
             <table>
               <thead>
                 <tr>
@@ -567,7 +542,7 @@ export function Analytics({ items, onExport }: { items: Shipment[]; onExport?: (
                   const v = metrics(items.filter((s) => s.reason === reason));
                   return (
                     <tr key={reason}>
-                      <td style={{ fontWeight: 580, color: 'var(--fg)' }}>{reason}</td>
+                      <td>{reason}</td>
                       <td>{v.total}</td>
                       <td>{v.resolved}</td>
                       <td>{v.returns}</td>
@@ -666,7 +641,7 @@ export function Analytics({ items, onExport }: { items: Shipment[]; onExport?: (
             </div>
             <div>
               <small>Estimated net savings</small>
-              <b style={{ color: net >= 0 ? 'var(--accent)' : 'var(--red-fg)' }}>
+              <b style={{ color: net >= 0 ? 'var(--rescued)' : 'var(--rto)' }}>
                 ₹{net.toLocaleString('en-IN')}
               </b>
             </div>
@@ -675,23 +650,23 @@ export function Analytics({ items, onExport }: { items: Shipment[]; onExport?: (
             <div className="benchRow">
               <span>Relay (deterministic-first)</span>
               <div className="benchBar">
-                <div style={{ width: `${Math.min(100, (expense / 16) * 100)}%`, background: 'var(--accent)' }} />
+                <div style={{ width: `${Math.min(100, (expense / 16) * 100)}%`, background: 'var(--rescued)' }} />
               </div>
-              <strong style={{ color: 'var(--accent)' }}>₹{expense.toFixed(2)}</strong>
+              <strong>₹{expense.toFixed(2)}</strong>
             </div>
             <div className="benchRow">
               <span>Pilot budget ceiling</span>
               <div className="benchBar">
-                <div style={{ width: `${(10 / 16) * 100}%`, background: '#d98218' }} />
+                <div style={{ width: `${(10 / 16) * 100}%`, background: 'var(--review)' }} />
               </div>
               <strong>₹10.00</strong>
             </div>
             <div className="benchRow">
               <span>Typical multi-turn LLM bot</span>
               <div className="benchBar">
-                <div style={{ width: '82%', background: '#c94a43' }} />
+                <div style={{ width: '82%', background: 'var(--rto)' }} />
               </div>
-              <strong style={{ color: 'var(--red-fg)' }}>~₹13.00</strong>
+              <strong>~₹13.00</strong>
             </div>
           </div>
         </section>
@@ -702,24 +677,25 @@ export function Analytics({ items, onExport }: { items: Shipment[]; onExport?: (
 
 export function Settings({
   data,
+  draft: edits,
+  setDraft,
   busy,
   save,
   extraBrands,
 }: {
   data: Rules;
+  draft: Rules | null;
+  setDraft: (rules: Rules | null) => void;
   busy: boolean;
   save: (rules: Rules) => Promise<boolean>;
   extraBrands: string[];
 }) {
   const brandList = Array.from(new Set(['Default', ...brands, ...extraBrands]));
   const [brand, pick] = useState<string>('Default'),
-    [draft, set] = useState<Rules>(data),
     [saved, mark] = useState(false),
     [previewLang, setPreviewLang] = useState<Language>('English');
-
-  useEffect(() => {
-    set(data);
-  }, [data]);
+  // Edits sit on top of the live rules, so a background refresh never discards them.
+  const draft = edits || data;
 
   const d: Policy = draft[brand] || draft.Default || defaultPolicy('Friendly');
   const activePreviewLang = d.languages.includes(previewLang) ? previewLang : d.languages[0];
@@ -739,7 +715,9 @@ export function Settings({
 
   function change(p: Partial<Policy>) {
     mark(false);
-    set({ ...draft, [brand]: { ...d, ...p } });
+    const next = { ...draft, [brand]: { ...d, ...p } };
+    // Changing a value back to what is saved is not an unsaved edit.
+    setDraft(brandList.every((b) => samePolicy(next[b], data[b])) ? null : next);
   }
 
   function list<K extends 'languages' | 'actions'>(key: K, opts: readonly string[]) {
@@ -768,6 +746,9 @@ export function Settings({
   const isCustom = (b: string) =>
     b !== 'Default' && Boolean(data[b]) && !samePolicy(data[b], data.Default);
   const isDirty = (b: string) => !samePolicy(draft[b], data[b]);
+  const dirty = brandList.filter(isDirty);
+  const badDelay = (p: Policy) => !Number.isInteger(p.reminder) || p.reminder < 1 || p.reminder > 1440;
+  const invalid = brandList.filter((b) => draft[b] && badDelay(draft[b]));
 
   const sampleShipment: Shipment = {
     id: 'preview',
@@ -800,42 +781,45 @@ export function Settings({
               mark(false);
             }}
           >
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, overflow: 'hidden', textOverflow: 'ellipsis' }}>
-              <Settings2 size={14} />
-              {b}
-            </span>
+            <span className="clip">{b}</span>
             {isDirty(b) ? (
-              <span className="chip amber" style={{ fontSize: '0.62rem', padding: '1px 5px' }}>Unsaved</span>
+              <span className="tag review">Unsaved</span>
             ) : isCustom(b) ? (
-              <span className="chip green" style={{ fontSize: '0.62rem', padding: '1px 5px' }}>Custom</span>
+              <span className="tag plain">Custom</span>
             ) : null}
           </button>
         ))}
       </aside>
       <section className="rulesBody">
-        <div className="bar" style={{ flexWrap: 'wrap', gap: 10 }}>
+        <div className="bar">
           <div>
             <h2>{brand}</h2>
-            <p style={{ marginTop: 3 }}>
+            <p>
               {brand === 'Default'
                 ? 'Fallback policy applied to any of the 2,000 D2C brands without an explicit override.'
                 : 'Per-brand override. Blocked actions or languages escalate safely to human Review.'}
             </p>
           </div>
-          <button
-            type="button"
-            className="primary"
-            disabled={
-              busy ||
-              Object.values(draft).some(
-                (p) => p.reminder < 1 || p.reminder > 1440 || !Number.isInteger(p.reminder),
-              )
-            }
-            onClick={async () => mark(await save(draft))}
-          >
-            {saved ? <Check size={15} /> : null}
-            {saved ? 'Rules saved' : 'Save rules'}
-          </button>
+          <div className="btns">
+            {dirty.length > 0 && (
+              <button type="button" className="ghost" disabled={busy} onClick={() => setDraft(null)}>
+                Discard
+              </button>
+            )}
+            <button
+              type="button"
+              className="primary"
+              disabled={busy || !dirty.length || invalid.length > 0}
+              onClick={async () => mark(await save(draft))}
+            >
+              {saved && !dirty.length ? <Check size={14} /> : null}
+              {saved && !dirty.length
+                ? 'Saved'
+                : dirty.length > 1
+                  ? `Save ${dirty.length} brands`
+                  : 'Save rules'}
+            </button>
+          </div>
         </div>
 
         <div className="fieldgrid">
@@ -852,8 +836,10 @@ export function Settings({
               min={1}
               max={1440}
               value={d.reminder || ''}
+              aria-invalid={badDelay(d)}
               onChange={(e) => change({ reminder: +e.target.value })}
             />
+            {badDelay(d) && <em className="fieldError">Enter whole minutes from 1 to 1440.</em>}
           </label>
         </div>
 
@@ -868,14 +854,15 @@ export function Settings({
         </div>
 
         <div className="previewBox">
-          <div className="bar" style={{ flexWrap: 'wrap', gap: 8 }}>
-            <b style={{ fontSize: '0.84rem', color: 'var(--fg)' }}>Live opening greeting preview</b>
-            <div className="row" style={{ gap: 5, flexWrap: 'wrap' }}>
+          <div className="bar">
+            <h3>Opening message preview</h3>
+            <div className="segmented">
               {d.languages.map((l) => (
                 <button
                   type="button"
                   key={l}
-                  className={join('presetChip', l === activePreviewLang && 'applied')}
+                  className={l === activePreviewLang ? 'on' : ''}
+                  aria-pressed={l === activePreviewLang}
                   onClick={() => setPreviewLang(l)}
                 >
                   {l}
@@ -883,11 +870,12 @@ export function Settings({
               ))}
             </div>
           </div>
-          <div className="bubble" style={{ maxWidth: '100%' }}>
+          <div className="bubble">
             <div className="bubbleHeader">
-              <b>Relay agent · {d.tone}</b>
+              <b>Relay agent</b>
+              <span>{d.tone}</span>
             </div>
-            {greeting(sampleShipment, d)}
+            <div lang={langTag(greeting(sampleShipment, d))}>{greeting(sampleShipment, d)}</div>
           </div>
           <small>
             One reminder is sent after <b>{d.reminder || '—'} min</b> if unanswered, followed by
@@ -938,7 +926,7 @@ export function RegressionModal({
     note?: string;
   }) => Promise<void>;
   busy: boolean;
-  errorAlert?: import('react').ReactNode;
+  errorAlert?: ReactNode;
 }) {
   const [name, setName] = useState(`${s.reason} · ${s.lang}`);
   const [wrongOutcome, setWrong] = useState(
@@ -948,6 +936,7 @@ export function RegressionModal({
   const [expectedSlot, setSlot] = useState<string>('');
   const [expectedPin, setPin] = useState<string>('');
   const [note, setNote] = useState('');
+  const badPin = expectedAction === 'Address' && expectedPin !== '' && !/^[1-9]\d{5}$/.test(expectedPin);
 
   return (
     <Modal title="Create anonymized regression test" close={close}>
@@ -985,10 +974,13 @@ export function RegressionModal({
             Expected PIN (optional)
             <input
               value={expectedPin}
-              onChange={(e) => setPin(e.target.value)}
+              onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))}
               placeholder="560038"
+              inputMode="numeric"
+              aria-invalid={badPin}
               maxLength={6}
             />
+            {badPin && <em className="fieldError">Enter six digits, not starting with 0.</em>}
           </label>
         )}
       </div>
@@ -1003,15 +995,15 @@ export function RegressionModal({
         <button
           type="button"
           className="primary"
-          disabled={busy || name.trim().length < 2 || wrongOutcome.trim().length < 2}
+          disabled={busy || badPin || name.trim().length < 2 || wrongOutcome.trim().length < 2}
           onClick={() =>
             submit({
               caseId: s.id,
               name,
               wrongOutcome,
               expectedAction,
-              expectedSlot: expectedSlot || undefined,
-              expectedPin: expectedPin || undefined,
+              expectedSlot: (expectedAction === 'Reschedule' && expectedSlot) || undefined,
+              expectedPin: (expectedAction === 'Address' && expectedPin) || undefined,
               note: note || undefined,
             })
           }
@@ -1044,6 +1036,7 @@ export function ApiInfo({
   token,
   mode,
   tmsBaseUrl,
+  current,
   close,
   reset,
   onConnectTms,
@@ -1054,242 +1047,216 @@ export function ApiInfo({
   token: string;
   mode: string;
   tmsBaseUrl: string;
+  current?: Shipment;
   close: () => void;
-  reset: () => void;
-  onConnectTms: (opts: { api_key?: string; base_url?: string; create_sandbox?: boolean }) => Promise<void>;
-  onSyncTms: () => Promise<void>;
-  onCheckPin: (pincode: string) => Promise<{ pincode: string; valid: boolean; serviceable: boolean }>;
+  reset: () => Promise<void>;
+  onConnectTms: (opts: { api_key?: string; base_url?: string; create_sandbox?: boolean }) => Promise<string>;
+  onSyncTms: () => Promise<string>;
+  onCheckPin: (
+    pincode: string,
+    caseId?: string,
+  ) => Promise<{ pincode: string; valid: boolean; serviceable: boolean; source: string }>;
   onSmokeTestTms: (opts: { api_key?: string; base_url?: string }) => Promise<SmokeTestResult>;
 }) {
+  type Job = 'connect' | 'sandbox' | 'sync' | 'smoke' | 'pin' | 'reset';
   const [apiKey, setApiKey] = useState('');
-  const [baseUrl, setBaseUrl] = useState(tmsBaseUrl || 'https://d2fx6o52qv8n2b.cloudfront.net');
-  const [busy, setBusy] = useState(false);
-  const [statusMsg, setStatusMsg] = useState('');
-  const [statusOk, setStatusOk] = useState(true);
-  const [smokeResult, setSmokeResult] = useState<SmokeTestResult | null>(null);
-  const [pinInput, setPinInput] = useState('560038');
-  const [pinResult, setPinResult] = useState<{ text: string; ok: boolean } | null>(null);
+  const [baseUrl, setBaseUrl] = useState(tmsBaseUrl);
+  const [job, setJob] = useState<Job | ''>('');
+  const [done, setDone] = useState('');
+  const [failed, setFailed] = useState<{ notice: Notice; retry: () => void } | null>(null);
+  const [smoke, setSmoke] = useState<SmokeTestResult | null>(null);
+  const [pinInput, setPinInput] = useState('');
+  const [logToCase, setLogToCase] = useState(false);
+  const [pin, setPin] = useState<{ text: string; ok: boolean } | null>(null);
+  const busy = job !== '';
+  const demo = mode === 'demo';
+  const validUrl = /^https?:\/\/[^\s/]+/.test(baseUrl.trim());
 
-  const run = async (fn: () => Promise<void>, okText: string) => {
-    setBusy(true);
-    setStatusMsg('');
+  const run = async (name: Job, fn: () => Promise<string | void>) => {
+    if (busy) return;
+    setJob(name);
+    setDone('');
+    setFailed(null);
+    setSmoke(null);
     try {
-      await fn();
-      setStatusOk(true);
-      setStatusMsg(okText);
+      setDone((await fn()) || '');
     } catch (e) {
-      setStatusOk(false);
-      setStatusMsg(e instanceof Error ? e.message : 'Request failed.');
+      setFailed({ notice: toNotice(e), retry: () => void run(name, fn) });
     } finally {
-      setBusy(false);
+      setJob('');
     }
   };
-
-  const runSmokeTest = async () => {
-    setBusy(true);
-    setSmokeResult(null);
-    setStatusMsg('');
-    try {
-      const res = await onSmokeTestTms({
-        api_key: apiKey.trim() || undefined,
-        base_url: baseUrl.trim() || undefined,
-      });
-      setSmokeResult(res);
-    } catch (e) {
-      setSmokeResult({
-        status: 0,
-        ok: false,
-        error: e instanceof Error ? e.message : 'Smoke test request failed.',
-      });
-    } finally {
-      setBusy(false);
-    }
-  };
+  const icon = (name: Job, idle: ReactNode) =>
+    job === name ? <LoaderCircle className="spin" size={14} /> : idle;
+  const connect = () =>
+    run('connect', async () => {
+      const text = await onConnectTms({ api_key: apiKey.trim(), base_url: baseUrl.trim() });
+      setApiKey('');
+      return text;
+    });
 
   return (
-    <Modal title="TMS Connection & Evaluation API" close={close}>
-      <div className="bar" style={{ flexWrap: 'wrap', gap: 8 }}>
-        <p style={{ margin: 0 }}>
-          Workspace mode: <b style={{ color: 'var(--fg)' }}>{mode.toUpperCase()}</b>
-        </p>
-        <span className={'sourceTag ' + (mode !== 'demo' ? 'live' : '')}>
-          {mode === 'demo' ? 'Isolated demo ledger' : 'Connected to live TMS'}
-        </span>
+    <Modal title="TMS connection" close={close}>
+      <div className="bar">
+        <p>{demo ? 'You are in an isolated demo workspace.' : 'This workspace reads and writes the TMS.'}</p>
+        <span className={join('sourceTag', !demo && 'live')}>{mode}</span>
       </div>
 
-      <div className="modalSection">
-        <h3>1. Connect live TMS or provision sandbox tenant</h3>
+      <form
+        className="modalSection"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (apiKey.trim() && validUrl) void connect();
+        }}
+      >
+        <h3>Connect</h3>
         <label className="field">
-          TMS Base URL
-          <input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} />
+          TMS base URL
+          <input
+            value={baseUrl}
+            inputMode="url"
+            spellCheck={false}
+            aria-invalid={!validUrl}
+            onChange={(e) => setBaseUrl(e.target.value)}
+          />
+          {!validUrl && <em className="fieldError">Enter a full http or https address.</em>}
         </label>
         <label className="field">
-          TMS API Key (Bearer)
+          TMS API key
           <input
             type="password"
             value={apiKey}
+            autoComplete="off"
             onChange={(e) => setApiKey(e.target.value)}
-            placeholder="tms_..."
+            placeholder="tms_…"
           />
         </label>
-        <div className="btns" style={{ justifyContent: 'flex-start' }}>
-          <button
-            type="button"
-            className="primary"
-            disabled={busy || !apiKey.trim()}
-            onClick={() =>
-              run(
-                () => onConnectTms({ api_key: apiKey.trim(), base_url: baseUrl.trim() }),
-                'Connected and synced open NDRs.',
-              )
-            }
-          >
-            <PlugZap size={14} />
-            Connect TMS key
+        <div className="btns start">
+          <button type="submit" className="primary" disabled={busy || !apiKey.trim() || !validUrl}>
+            {icon('connect', <PlugZap size={14} />)}
+            Connect
           </button>
           <button
             type="button"
             className="outline"
-            disabled={busy}
+            disabled={busy || !validUrl}
             onClick={() =>
-              run(
-                () => onConnectTms({ create_sandbox: true, base_url: baseUrl.trim() }),
-                'Provisioned fresh TMS sandbox tenant and synced NDRs.',
-              )
+              void run('sandbox', () => onConnectTms({ create_sandbox: true, base_url: baseUrl.trim() }))
             }
           >
-            {busy ? <LoaderCircle className="spin" size={14} /> : <PlugZap size={14} />}
-            Provision sandbox tenant
+            {icon('sandbox', <PlugZap size={14} />)}
+            Create sandbox tenant
           </button>
           <button
             type="button"
-            className="soft"
-            disabled={busy || (!apiKey.trim() && mode === 'demo')}
-            title={
-              !apiKey.trim() && mode === 'demo'
-                ? 'Enter a TMS API key or provision a sandbox tenant first'
-                : 'Fetch page 1 of GET /v1/ndr via TmsClient'
+            className="outline"
+            disabled={busy || !validUrl || (!apiKey.trim() && demo)}
+            title={!apiKey.trim() && demo ? 'Enter a TMS API key first' : 'Read page 1 of GET /v1/ndr'}
+            onClick={() =>
+              void run('smoke', async () =>
+                setSmoke(
+                  await onSmokeTestTms({
+                    api_key: apiKey.trim() || undefined,
+                    base_url: baseUrl.trim() || undefined,
+                  }),
+                ),
+              )
             }
-            onClick={runSmokeTest}
           >
-            <CheckCircle2 size={14} />
-            Run Live Sandbox Smoke Test
+            {icon('smoke', <Check size={14} />)}
+            Test connection
           </button>
-          {mode !== 'demo' && (
-            <button
-              type="button"
-              className="soft"
-              disabled={busy}
-              onClick={() => run(onSyncTms, 'Synced latest open NDRs from TMS.')}
-            >
-              <RefreshCw size={14} />
+          {!demo && (
+            <button type="button" className="outline" disabled={busy} onClick={() => void run('sync', onSyncTms)}>
+              {icon('sync', <RefreshCw size={14} />)}
               Sync open NDRs
             </button>
           )}
         </div>
-        {statusMsg && (
-          <pre
-            style={
-              statusOk
-                ? undefined
-                : {
-                    background: 'var(--red-bg)',
-                    borderColor: 'var(--red-border)',
-                    color: 'var(--red-fg)',
-                  }
-            }
-          >
-            {statusMsg}
-          </pre>
+        {done && (
+          <p className="resultLine" role="status">
+            {done}
+          </p>
         )}
-        {smokeResult && (
-          <pre
-            style={
-              smokeResult.ok
-                ? undefined
-                : {
-                    background: 'var(--red-bg)',
-                    borderColor: 'var(--red-border)',
-                    color: 'var(--red-fg)',
-                  }
-            }
-          >
-            {smokeResult.ok
+        {failed && (
+          <ErrorNotice notice={failed.notice} busy={busy} retry={failed.retry} dismiss={() => setFailed(null)} />
+        )}
+        {smoke && (
+          <pre className={smoke.ok ? '' : 'bad'} role="status">
+            {(smoke.ok
               ? [
-                  `HTTP ${smokeResult.http_status} OK · ${smokeResult.latency_ms ?? 0}ms`,
-                  `Key: ${smokeResult.key_masked || '[secret]'} (${smokeResult.key_source || 'provided'})`,
-                  `NDRs fetched (page 1): ${smokeResult.ndr_count ?? 0}${
-                    smokeResult.total_ndrs != null ? ` of ${smokeResult.total_ndrs}` : ''
-                  }${smokeResult.next_page ? ` (next_page=${smokeResult.next_page})` : ''}`,
-                  `Sample AWB: ${smokeResult.sample_awb || 'none'}`,
-                  smokeResult.rate_limit
-                    ? `Rate limiter: ${smokeResult.rate_limit.used} / ${smokeResult.rate_limit.limit} req/min`
-                    : '',
+                  `HTTP ${smoke.http_status} OK in ${smoke.latency_ms ?? 0} ms`,
+                  `Key: ${smoke.key_masked || '[secret]'} (${smoke.key_source || 'provided'})`,
+                  `NDRs on page 1: ${smoke.ndr_count ?? 0}${smoke.total_ndrs != null ? ` of ${smoke.total_ndrs}` : ''}`,
+                  `Sample AWB: ${smoke.sample_awb || 'none'}`,
                 ]
-                  .filter(Boolean)
-                  .join('\n')
               : [
-                  `HTTP ${smokeResult.http_status || smokeResult.status || 'ERR'} FAILED`,
-                  smokeResult.key_masked ? `Key: ${smokeResult.key_masked}` : '',
-                  `Error: ${smokeResult.error || 'Unknown TMS error'}`,
-                  smokeResult.rate_limit
-                    ? `Rate limiter: ${smokeResult.rate_limit.used} / ${smokeResult.rate_limit.limit} req/min`
-                    : '',
+                  `HTTP ${smoke.http_status || smoke.status || 'error'} failed`,
+                  `Error: ${smoke.error || 'Unknown TMS error'}`,
                 ]
-                  .filter(Boolean)
-                  .join('\n')}
+            )
+              .concat(
+                smoke.rate_limit
+                  ? `Rate limit used: ${smoke.rate_limit.used} of ${smoke.rate_limit.limit} per minute`
+                  : [],
+              )
+              .join('\n')}
           </pre>
         )}
-      </div>
+      </form>
 
-      <div className="modalSection">
-        <h3>2. Live pincode serviceability check</h3>
-        <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+      <form
+        className="modalSection"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (pinInput.length < 4) return;
+          setPin(null);
+          void run('pin', async () => {
+            const r = await onCheckPin(pinInput, logToCase ? current?.id : undefined);
+            const ok = r.valid && r.serviceable;
+            setPin({
+              ok,
+              text: `${r.pincode}: ${ok ? 'serviceable' : r.valid ? 'not serviceable' : 'not a valid PIN'} (${
+                r.source === 'tms' ? 'live TMS' : 'offline table'
+              })`,
+            });
+          });
+        }}
+      >
+        <h3>Pincode check</h3>
+        <div className="row">
           <input
             className="pinInput"
             value={pinInput}
             maxLength={6}
+            inputMode="numeric"
             onChange={(e) => setPinInput(e.target.value.replace(/\D/g, ''))}
             placeholder="560038"
-            aria-label="Pincode to verify"
+            aria-label="Pincode to check"
           />
-          <button
-            type="button"
-            className="soft"
-            disabled={busy || pinInput.length < 4}
-            onClick={async () => {
-              setPinResult({ text: 'Checking live TMS…', ok: true });
-              try {
-                const r = await onCheckPin(pinInput);
-                setPinResult({
-                  text: `${r.pincode} · valid=${r.valid} · serviceable=${r.serviceable}`,
-                  ok: Boolean(r.valid && r.serviceable),
-                });
-              } catch (e) {
-                setPinResult({
-                  text: e instanceof Error ? e.message : 'Lookup failed',
-                  ok: false,
-                });
-              }
-            }}
-          >
-            <MapPin size={14} />
+          <button type="submit" className="outline" disabled={busy || pinInput.length < 4}>
+            {icon('pin', <MapPin size={14} />)}
             Check PIN
           </button>
-          {pinResult && (
-            <span className={'guardPill ' + (pinResult.ok ? 'ok' : 'stop')}>
-              {pinResult.text}
+          {pin && (
+            <span className={'tag ' + (pin.ok ? 'rescued' : 'rto')} role="status">
+              {pin.text}
             </span>
           )}
         </div>
-      </div>
+        {current && (
+          <label className="check bare">
+            <input type="checkbox" checked={logToCase} onChange={(e) => setLogToCase(e.target.checked)} />
+            Record the result on {current.awb}
+          </label>
+        )}
+      </form>
 
       <div className="modalSection">
-        <h3>3. Automated Evaluation &amp; Webhook Endpoints</h3>
-        <p style={{ fontSize: '0.8rem', margin: 0 }}>
-          Both evaluation routes accept real TMS sandbox keys and synchronously complete TMS
-          write-backs before returning. The third route receives inbound <code>ndr.created</code>{' '}
-          webhooks.
+        <h3>Evaluation and webhook endpoints</h3>
+        <p>
+          The evaluation routes accept TMS sandbox keys and finish the TMS write before answering.
+          The webhook receives <code>ndr.created</code> events.
         </p>
         <div className="endpoint">
           <code>POST /api/eval/conversations</code>
@@ -1315,10 +1282,15 @@ export function ApiInfo({
       </div>
 
       <div className="btns">
-        <button type="button" className="outline" onClick={reset}>
+        <ConfirmButton
+          className="outline"
+          confirmText="Leave this workspace?"
+          disabled={busy}
+          onConfirm={() => run('reset', reset)}
+        >
           <RotateCcw size={14} />
           New demo workspace
-        </button>
+        </ConfirmButton>
         <button type="button" className="primary" onClick={close}>
           Done
         </button>

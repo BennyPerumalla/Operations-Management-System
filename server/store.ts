@@ -100,7 +100,7 @@ export function applyRemote(s: Shipment, remote: Partial<TmsShipment>): Diff[] {
 }
 const tmsRejected = (err: unknown) =>
   err instanceof Problem && err.code >= 400 && err.code < 500 && err.code !== 429;
-const reasonText = (err: unknown) => (err instanceof Error ? err.message.slice(0, 120) : 'Network error');
+const reasonText = (err: unknown) => (err instanceof Error ? err.message.slice(0, 120) : 'Network error').replace(/[.\s]*$/, '.');
 
 export class Store {
   db: D1Database;
@@ -327,7 +327,7 @@ export class Store {
           s,
           Date.now(),
           tmsRejected(err) ? 'TMS rejected write' : 'Response lost',
-          `Checking TMS before retry (${reasonText(err)})`,
+          `${reasonText(err)} Checking TMS before retry.`,
         );
       }
     }
@@ -413,7 +413,7 @@ export class Store {
           s,
           Date.now(),
           'Write unresolved',
-          `TMS did not confirm write (${reasonText(err)}). Held for operator.`,
+          `TMS did not confirm the write. ${reasonText(err)} Held for operator.`,
         );
       }
     } else {

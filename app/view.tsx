@@ -306,7 +306,7 @@ export function Stats({ items }: { items: Shipment[] }) {
     ['Rescued', m.rate + '%', `${m.rescued} of ${m.contacted}`, 'Non-RTO verified or delivered, divided by contacted', 'rescued'],
     ['RTO', m.returns, 'returned', 'Customer-confirmed returns', 'rto'],
     ['Opted out', m.optedOut, 'STOP', 'Customers who sent STOP', 'optout'],
-    ['Avg. resolution', m.resolved ? duration(m.mean) : '—', `${m.resolved} resolved`, 'NDR received to verified carrier update'],
+    ['Avg. resolution', m.resolved ? duration(m.mean) : '—', `${m.resolved} ${m.resolved === 1 ? 'case' : 'cases'}`, 'NDR received to verified carrier update'],
   ];
   return (
     <dl className="stats">
@@ -330,9 +330,15 @@ export function DiffRows({ diff }: { diff: Diff[] }) {
         <div key={d.field}>
           <dt>{d.field}</dt>
           <dd>
-            <del lang={langTag(d.before || '')}>{d.before || 'None'}</del>
-            <span className="srOnly"> changed to </span>
-            <ins lang={langTag(d.after)}>{d.after}</ins>
+            {d.before === d.after ? (
+              <span lang={langTag(d.after)}>{d.after} (unchanged)</span>
+            ) : (
+              <>
+                <del lang={langTag(d.before || '')}>{d.before || 'None'}</del>
+                <span className="srOnly"> changed to </span>
+                <ins lang={langTag(d.after)}>{d.after}</ins>
+              </>
+            )}
           </dd>
         </div>
       ))}
@@ -638,7 +644,10 @@ export function Conversation({
     if (!value || busy) return;
     // Clear at once; the preview bubble shows the text. Put it back if the server refuses it.
     if (typed) write('');
-    if (!(await submit(value, human)) && typed) write(value);
+    if (!(await submit(value, human)) && typed) {
+      saveDraft(value);
+      set((now) => now || value);
+    }
   };
   const quick = taken || s.status === 'Review' ? [] : suggested(s);
 

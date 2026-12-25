@@ -7,12 +7,11 @@ import {
   SlidersHorizontal,
   ShieldCheck,
   Plus,
-  X,
-  LoaderCircle,
   RefreshCw,
-  AlertCircle,
   PlugZap,
   CheckCircle2,
+  History,
+  LoaderCircle,
   type LucideIcon,
 } from 'lucide-react';
 import {
@@ -23,34 +22,40 @@ import {
   reasons,
   languages,
   finished,
+  timeIST,
 } from '../domain/model';
-import { priorityScore } from '../domain/intelligence';
-import { join, needsReview, Stats, Queue, Conversation, Details, Modal, Select } from './view';
-import { Lab, Settings, Analytics, ApiInfo, RegressionModal } from './tools';
+import {
+  ApiError,
+  csvForExcel,
+  needsReview,
+  previewAction,
+  previewMessage,
+  toNotice,
+  triage,
+  noFilters,
+  wasDelivered,
+  type Notice,
+  type OperatorAction,
+  type View,
+} from './logic';
+import { join, Stats, Conversation, Details, ErrorNotice, InboxSkeleton, Modal, Select, Skeleton } from './view';
+import { Desk, Queue, ShortcutHelp } from './inbox';
+import { Lab, Settings, Analytics, ApiInfo, RegressionModal, type SmokeTestResult } from './tools';
 import { WhyRelay } from './why-relay';
 
-const nav: [string, string, string, string, LucideIcon][] = [
-  ['Inbox', 'Rescue inbox', 'inbox', 'Priority COD NDR triage with live zero-trust guardrails.', Inbox],
-  ['Analytics', 'Analytics', 'analytics', 'Funnel performance, language coverage, and recovery ROI.', ChartNoAxesCombined],
-  ['Replay lab', 'Replay & regression lab', 'replay', 'Fault-injection drills and anonymized release-gate tests.', FlaskConical],
-  ['Brand rules', 'Brand rules', 'rules', 'Per-brand tone, actions, languages, and live greeting preview.', SlidersHorizontal],
-  ['Why Relay', 'Why Relay', 'why-relay', 'What makes Relay different from generic AI chatbots.', ShieldCheck],
+const nav: [string, string, string, LucideIcon][] = [
+  ['Inbox', 'inbox', 'Rescue inbox', Inbox],
+  ['Analytics', 'analytics', 'Analytics', ChartNoAxesCombined],
+  ['Replay lab', 'replay', 'Replay and regression lab', FlaskConical],
+  ['Brand rules', 'rules', 'Brand rules', SlidersHorizontal],
+  ['Why Relay', 'why-relay', 'Why Relay', ShieldCheck],
 ];
-
 const sessionKey = 'relay-space-v2';
+const POLL_MS = 20000;
 
 function hashToTab(hash: string) {
-  const cleanHash = hash.replace(/^#/, '');
-  const idx = nav.findIndex((item) => item[2] === cleanHash);
-  return idx >= 0 ? idx : 0;
-}
-
-class ApiError extends Error {
-  status: number;
-  constructor(status: number, message: string) {
-    super(message);
-    this.status = status;
-  }
+  const index = nav.findIndex((item) => item[1] === hash.replace(/^#/, ''));
+  return index >= 0 ? index : 0;
 }
 
 let pendingDemo: Promise<string> | null = null;
@@ -67,62 +72,73 @@ async function request(url: string, body: object = {}, key = '') {
   });
   if (!res.headers.get('content-type')?.includes('application/json')) {
     const snippet = (await res.text()).replace(/\s+/g, ' ').trim().slice(0, 140);
-    throw new Error(
-      snippet
-        ? `HTTP ${res.status}: ${snippet}`
-        : `Server returned non-JSON response (HTTP ${res.status}).`,
-    );
+    throw new ApiError(res.status, snippet || 'The server returned an unreadable response.');
   }
-  const result = (await res.json()) as Workspace & { error?: string; key: string; s: Shipment };
-  if (!res.ok) {
-    throw new ApiError(res.status, result.error || 'Please try again.');
-  }
+  const result = await res.json();
+  if (!res.ok)
+    throw new ApiError(res.status, result.error || 'Please try again.', result.code, result.retry_after);
   return result;
 }
 
 function createDemoKey(): Promise<string> {
-  if (!pendingDemo) {
-    pendingDemo = request('demo')
-      .then((r) => r.key)
-      .finally(() => {
-        pendingDemo = null;
-      });
-  }
+  pendingDemo ??= request('demo')
+    .then((r) => r.key as string)
+    .finally(() => {
+      pendingDemo = null;
+    });
   return pendingDemo;
 }
 
-function highestPriorityCase(cases: Shipment[]) {
-  const active = cases
-    .filter((v) => !finished(v))
-    .slice()
-    .sort((a, b) => priorityScore(b).score - priorityScore(a).score || b.changed - a.changed);
-  return active[0]?.id || cases[0]?.id || '';
-}
+const topCase = (cases: Shipment[]) =>
+  triage(cases, { view: 'Active', filters: noFilters, query: '', sortBy: 'priority' }).shown[0]?.id ||
+  cases[0]?.id ||
+  '';
+
+type Activity = { at: number; text: string };
+type Toast = { text: string; undo?: () => void };
+type Failure = { notice: Notice; scope: 'page' | 'reply'; caseId: string; retry?: () => void };
 
 export default function Home() {
-  const [page, go] = useState(0),
-    [data, update] = useState<Workspace | null>(null);
-  const [selected, pick] = useState(''),
-    [filter, setFilter] = useState('Active');
-  const [mobile, setMobile] = useState('list'),
-    [modal, open] = useState('');
-  const [busy, working] = useState(false),
-    [error, setError] = useState(''),
-    [toast, setToast] = useState(''),
-    [generation, renew] = useState(0);
-  const [reason, choose] = useState('Unreachable'),
-    [lang, language] = useState('English'),
-    [brand, company] = useState<string>('Wakefit');
-  const serial = useRef(0),
-    token = useRef(''),
-    lock = useRef(false),
-    toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [page, go] = useState(0);
+  const [data, update] = useState<Workspace | null>(null);
+  const [selected, pick] = useState('');
+  const [view, setView] = useState<View>('Active');
+  const [mobile, setMobile] = useState('list');
+  const [modal, open] = useState('');
+  const [busy, working] = useState(false);
+  const [slow, setSlow] = useState(false);
+  const [failure, setFailure] = useState<Failure | null>(null);
+  const [toast, setToast] = useState<Toast | null>(null);
+  const [activity, setActivity] = useState<Activity[]>([]);
+  const [generation, renew] = useState(0);
+  const [link, setLink] = useState<{ ok: boolean; at: number }>({ ok: true, at: 0 });
+  // What the operator should see while a request is in flight. Dropping it is the rollback.
+  const [preview, setPreview] = useState<{ s: Shipment; sending: boolean } | null>(null);
+  // Unsaved rule edits live here so neither polling nor switching tabs can discard them.
+  const [rulesDraft, setRulesDraft] = useState<Rules | null>(null);
+  const [reason, choose] = useState('Unreachable');
+  const [lang, language] = useState('English');
+  const [brand, company] = useState<string>('Wakefit');
+  const serial = useRef(0);
+  const token = useRef('');
+  const lock = useRef(false);
+  const drafts = useRef<Record<string, string>>({});
+  // Case ids in the order the queue shows them, so "resolve" can open the next one.
+  const order = useRef<string[]>([]);
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
+  const flash = useCallback((text: string, undo?: () => void) => {
+    setToast({ text, undo });
     if (toastTimer.current) clearTimeout(toastTimer.current);
-    toastTimer.current = setTimeout(() => setToast(''), 2800);
+    toastTimer.current = setTimeout(() => setToast(null), undo ? 8000 : 3200);
   }, []);
+  const announce = useCallback(
+    (text: string, undo?: () => void) => {
+      flash(text, undo);
+      setActivity((list) => [{ at: Date.now(), text }, ...list].slice(0, 50));
+    },
+    [flash],
+  );
 
   const call = useCallback(
     async (name: string, body: object = {}) => {
@@ -130,7 +146,9 @@ export default function Home() {
       try {
         return await request(name, body, sentKey);
       } catch (e) {
-        if (!(e instanceof ApiError) || e.status !== 401) throw e;
+        // Only Relay's own session errors may reset the workspace. A TMS that rejects its
+        // key also answers 401, and must never throw the operator into a demo.
+        if (!(e instanceof ApiError) || e.code !== 'session_expired') throw e;
         const wasDemo = sentKey.startsWith('sim_');
         let freshKey = token.current;
         if (!freshKey || freshKey === sentKey) {
@@ -142,27 +160,32 @@ export default function Home() {
         }
         if (wasDemo || name === 'inbox') {
           const retried = await request(name, body, freshKey);
-          if (wasDemo && freshKey !== sentKey) showToast('Workspace refreshed after server restart');
-          else if (!wasDemo) {
+          if (!wasDemo) {
             open('info');
-            showToast('TMS session reset — reconnect key or continue in demo');
+            announce('TMS session expired. Reconnect your key to continue.');
           }
           return retried;
         }
         open('info');
-        throw new Error(
-          'Your TMS workspace session expired after a server restart. Please reconnect your TMS API key.',
-        );
+        throw new ApiError(401, 'Your TMS session expired. Reconnect your TMS API key.', 'session_expired');
       }
     },
-    [showToast],
+    [announce],
   );
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (): Promise<Workspace | null> => {
     const seq = ++serial.current;
-    const ws: Workspace = await call('inbox');
-    if (serial.current !== seq) return;
+    let ws: Workspace;
+    try {
+      ws = await call('inbox');
+    } catch (e) {
+      if (serial.current === seq) setLink((v) => ({ ...v, ok: false }));
+      throw e;
+    }
+    if (serial.current !== seq) return ws;
     update(ws);
-    pick((id) => (ws.cases.some((x) => x.id === id) ? id : highestPriorityCase(ws.cases)));
+    setLink({ ok: true, at: Date.now() });
+    pick((id) => (ws.cases.some((x) => x.id === id) ? id : topCase(ws.cases)));
+    return ws;
   }, [call]);
 
   useEffect(() => {
@@ -174,18 +197,17 @@ export default function Home() {
     };
     window.addEventListener('hashchange', onHash);
     const init = async () => {
-      const saved = localStorage.getItem(sessionKey);
-      const key = saved || (await createDemoKey());
+      const key = localStorage.getItem(sessionKey) || (await createDemoKey());
       if (!live) return;
       token.current = key;
       localStorage.setItem(sessionKey, key);
       await refresh();
     };
-    init().catch((e) => live && setError(e.message));
+    init().catch((e) => live && setFailure({ notice: toNotice(e), scope: 'page', caseId: '' }));
+    // A failed poll shows in the header link status and heals itself on the next one.
     const timer = setInterval(() => {
-      if (!document.hidden && !lock.current && token.current)
-        refresh().catch((e) => setError(e.message));
-    }, 20000);
+      if (!document.hidden && !lock.current && token.current) refresh().catch(() => {});
+    }, POLL_MS);
     return () => {
       live = false;
       window.removeEventListener('hashchange', onHash);
@@ -194,85 +216,146 @@ export default function Home() {
     };
   }, [generation, refresh]);
 
-  async function act(fn: () => Promise<void>) {
-    if (lock.current) return;
-    setError('');
+  // One request at a time. Resolves true on success, false when refused or already busy.
+  async function act(
+    fn: () => Promise<void>,
+    opts: { preview?: Shipment; sending?: boolean; scope?: 'page' | 'reply'; caseId?: string } = {},
+  ): Promise<boolean> {
+    if (lock.current) return false;
     lock.current = true;
-    working(true);
     serial.current++;
+    setFailure(null);
+    working(true);
+    if (opts.preview) setPreview({ s: opts.preview, sending: Boolean(opts.sending) });
+    const slowTimer = setTimeout(() => setSlow(true), 6000);
     try {
       await fn();
+      return true;
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Check the current conversation.');
+      setPreview(null);
+      setFailure({
+        notice: toNotice(e),
+        scope: opts.scope || 'page',
+        caseId: opts.caseId || '',
+        retry: opts.scope === 'reply' ? undefined : () => void act(fn, opts),
+      });
       await refresh().catch(() => {});
+      return false;
     } finally {
+      clearTimeout(slowTimer);
+      setSlow(false);
+      setPreview(null);
       lock.current = false;
       working(false);
     }
   }
 
-  const s = data?.cases.find((v) => v.id === selected);
-  const reviewCount = data?.cases.filter(needsReview).length || 0;
+  const stored = data?.cases.find((v) => v.id === selected);
+  const s = preview && preview.s.id === selected ? preview.s : stored;
+  const cases = data
+    ? preview
+      ? data.cases.map((v) => (v.id === preview.s.id ? preview.s : v))
+      : data.cases
+    : [];
+  const reviewCount = cases.filter(needsReview).length;
   const close = () => {
     open('');
-    setError('');
+    setFailure(null);
   };
-  const focus = (id: string) => {
+  const choosePick = (id: string, reveal = false) => {
     pick(id);
-    setMobile('chat');
+    if (id !== selected) setFailure((f) => (f?.scope === 'reply' ? null : f));
+    if (reveal) setMobile('chat');
   };
 
   function patch(fresh: Shipment) {
     update((prev) =>
-      prev ? { ...prev, cases: [fresh, ...prev.cases.filter((x) => x.id !== fresh.id)] } : prev,
+      prev
+        ? {
+            ...prev,
+            total: (prev.total ?? prev.cases.length) + (prev.cases.some((x) => x.id === fresh.id) ? 0 : 1),
+            cases: [fresh, ...prev.cases.filter((x) => x.id !== fresh.id)],
+          }
+        : prev,
     );
-    if (finished(fresh) || (filter === 'Review' && !needsReview(fresh))) setFilter('All');
   }
 
-  const operator = (action: string) =>
-    act(async () => {
-      const updated = (await call('operator', { id: selected, action })).s;
-      patch(updated);
-      if (action === 'voice') showToast(`Voice call ${updated.voiceCall?.status || 'queued'}`);
-      else if (action === 'scan') showToast('Delivery scan recorded');
-      else if (action === 'toggle')
-        showToast(
-          updated.status === 'Human'
-            ? 'Operator took over chat'
-            : updated.status === 'Review'
-              ? 'Returned to Review queue'
-              : 'Automation resumed',
-        );
-    });
+  const operator = (action: OperatorAction, target = stored) => {
+    if (!target) return Promise.resolve(false);
+    const { id, awb } = target;
+    return act(
+      async () => {
+        const body =
+          action === 'toggle'
+            ? { id, action, control: target.status === 'Human' ? 'agent' : 'operator' }
+            : { id, action };
+        const { s: updated } = (await call('operator', body)) as { s: Shipment };
+        patch(updated);
+        if (action === 'voice') announce(`Voice call ${updated.voiceCall?.status || 'queued'} for ${awb}`);
+        else if (action === 'scan') announce(`Delivery scan recorded for ${awb}`);
+        else if (action === 'reopen') announce(`Reopened ${awb}. You have control.`);
+        else if (action === 'resolve')
+          announce(`Resolved ${awb}. No carrier write.`, () => {
+            setToast(null);
+            pick(id);
+            void operator('reopen', updated);
+          });
+        else
+          announce(
+            updated.status === 'Human'
+              ? `You have control of ${awb}. Bot paused.`
+              : updated.status === 'Review'
+                ? `${awb} returned to Review`
+                : `Bot resumed on ${awb}`,
+          );
+      },
+      { preview: previewAction(target, action, Date.now()), caseId: id },
+    );
+  };
+
+  const resolve = async () => {
+    const at = order.current.indexOf(selected);
+    const next = order.current[at + 1] || order.current[at - 1];
+    const ok = await operator('resolve');
+    if (ok && next && mobile === 'list') pick(next);
+    return ok;
+  };
 
   const refreshShipment = () =>
     act(async () => {
-      patch((await call('tms/refresh', { id: selected })).s);
-      showToast('Synced live state from TMS');
+      const { s: fresh } = (await call('tms/refresh', { id: selected })) as { s: Shipment };
+      patch(fresh);
+      announce(`Synced ${fresh.awb} from TMS`);
     });
 
   const connectTms = async (opts: { api_key?: string; base_url?: string; create_sandbox?: boolean }) => {
     const res = await request('tms/connect', opts);
     token.current = res.key;
     localStorage.setItem(sessionKey, res.key);
+    drafts.current = {};
+    setRulesDraft(null);
     await refresh();
-    showToast(opts.create_sandbox ? 'Sandbox tenant provisioned' : 'Connected to live TMS');
+    const text = `${opts.create_sandbox ? 'Sandbox tenant created' : 'Connected to TMS'}. ${res.synced} open NDRs imported.`;
+    announce(text);
+    return text;
   };
 
   const syncTms = async () => {
-    await call('tms/sync', { per_page: 25, max_pages: 1, limit: 20 });
+    const r = await call('tms/sync', { per_page: 25, max_pages: 1, limit: 20 });
     await refresh();
-    showToast('Synced open NDRs from TMS');
+    const text = `TMS sync done. ${r.synced} new, ${r.skipped} already here.`;
+    announce(text);
+    return text;
   };
 
-  const checkPin = async (pincode: string) =>
-    (await call('tms/check-pincode', { pincode })) as {
-      pincode: string;
-      valid: boolean;
-      serviceable: boolean;
-    };
+  const checkPin = async (pincode: string, caseId?: string) => {
+    const r = await call('tms/check-pincode', { pincode, caseId });
+    if (r.s) patch(r.s);
+    announce(`PIN ${r.pincode} ${r.valid && r.serviceable ? 'serviceable' : 'not serviceable'}`);
+    return r as { pincode: string; valid: boolean; serviceable: boolean; source: string };
+  };
 
-  const smokeTestTms = async (opts: { api_key?: string; base_url?: string }) => {
+  const smokeTestTms = async (opts: { api_key?: string; base_url?: string }): Promise<SmokeTestResult> => {
     const res = await fetch('/api/tms/smoke-test', {
       method: 'POST',
       headers: {
@@ -284,185 +367,206 @@ export default function Home() {
     });
     if (!res.headers.get('content-type')?.includes('application/json')) {
       const text = (await res.text()).slice(0, 200).trim();
-      return {
-        status: res.status,
-        ok: false,
-        http_status: res.status,
-        error: text || `Server returned non-JSON response (HTTP ${res.status}).`,
-      };
+      return { status: res.status, ok: false, http_status: res.status, error: text || 'Unreadable response' };
     }
-    const payload = await res.json();
-    return { status: res.status, ...payload };
+    return { status: res.status, ...(await res.json()) };
   };
 
   const exportCsv = () =>
     act(async () => {
-      const res = (await call('export', {})) as { filename: string; csv: string };
-      const blob = new Blob([res.csv], { type: 'text/csv;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
+      const res = (await call('export', {})) as { filename: string; csv: string; rows: number };
+      const url = URL.createObjectURL(new Blob([csvForExcel(res.csv)], { type: 'text/csv;charset=utf-8' }));
       const a = document.createElement('a');
       a.href = url;
       a.download = res.filename;
+      document.body.append(a);
       a.click();
-      URL.revokeObjectURL(url);
-      showToast(`Exported ${res.filename}`);
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      announce(`Exported ${res.rows} cases to ${res.filename}`);
     });
 
-  const reset = () => {
-    window.history.replaceState(null, '', '#inbox');
-    localStorage.removeItem(sessionKey);
+  const reset = async () => {
+    // Make the new workspace before letting go of the current one.
+    const { key } = await request('demo');
+    localStorage.setItem(sessionKey, key);
     serial.current++;
-    token.current = '';
+    token.current = key;
+    drafts.current = {};
+    setRulesDraft(null);
     pick('');
     update(null);
     open('');
     setMobile('list');
+    window.history.replaceState(null, '', '#inbox');
     go(0);
-    setFilter('Active');
-    window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
+    setView('Active');
     renew((i) => i + 1);
-    showToast('Created fresh demo workspace');
+    announce('New demo workspace ready');
   };
 
-  const submit = async (text: string, human: boolean) => {
-    let ok = false;
-    await act(async () => {
-      const r = await call(human ? 'operator' : 'chat', {
-        id: selected,
-        text,
-        version: s?.version,
-        action: 'reply',
-      });
-      patch(r.s);
-      ok = true;
-    });
-    return ok;
+  const submit = (text: string, human: boolean) => {
+    const before = stored;
+    if (!before) return Promise.resolve(false);
+    const body = human
+      ? { id: before.id, text, action: 'reply' }
+      : { id: before.id, text, version: before.version };
+    return act(
+      async () => {
+        try {
+          patch((await call(human ? 'operator' : 'chat', body)).s);
+        } catch (e) {
+          // The reply may have been lost after the server stored the message. Read first, and
+          // never ask the operator to send it twice.
+          if (e instanceof ApiError && e.status > 0 && e.status < 500) throw e;
+          const ws = await refresh().catch(() => null);
+          const after = ws?.cases.find((v) => v.id === before.id);
+          if (!wasDelivered(before, after, text, human)) throw e;
+          announce('Response was lost, but the message was delivered');
+        }
+      },
+      { preview: previewMessage(before, text, human, Date.now()), sending: true, scope: 'reply', caseId: before.id },
+    );
   };
 
-  const save = async (rules: Rules) => {
-    let ok = false;
-    await act(async () => {
+  const save = (rules: Rules) =>
+    act(async () => {
       const r = await call('rules', { rules });
       update((v) => (v ? { ...v, policies: r.policies } : v));
-      showToast('Brand rules saved');
-      ok = true;
+      setRulesDraft(null);
+      announce('Brand rules saved');
     });
-    return ok;
-  };
 
   const start = () =>
     act(async () => {
       const { s: created } = await call('new', { reason, lang, brand });
       patch(created);
-      setFilter('All');
-      focus(created.id);
-      close();
-      showToast(`Started case ${created.awb}`);
+      if (view !== 'All') setView(finished(created) ? 'All' : 'Active');
+      choosePick(created.id, true);
+      open('');
+      announce(`Started case ${created.awb}`);
     });
 
   const createReg = async (payload: object) => {
     await act(async () => {
       await call('regressions', { action: 'create', ...payload });
-      close();
+      open('');
       navigate(2);
-      showToast('Anonymized regression test saved');
+      announce('Anonymized regression test saved');
     });
   };
 
   const navigate = (i: number) => {
-    const nextHash = '#' + nav[i][2];
+    const nextHash = '#' + nav[i][1];
     if (window.location.hash !== nextHash) window.history.pushState(null, '', nextHash);
     go(i);
     setMobile('list');
-    setError('');
+    setFailure(null);
     window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
   };
 
-  const alert = error && (
-    <div className="alert" role="alert">
-      <AlertCircle size={17} />
-      <span>{error}</span>
-      <button type="button" className="icon sm" onClick={() => setError('')} aria-label="Dismiss">
-        <X />
-      </button>
-    </div>
+  const inReply = Boolean(
+    !modal && page === 0 && s && failure?.scope === 'reply' && failure.caseId === s.id,
   );
-
-  const modeLabel = data?.tmsConnected
-    ? data.mode === 'sandbox'
-      ? 'TMS sandbox'
-      : 'TMS live'
-    : 'Demo workspace';
+  const alert = failure && !inReply && (
+    <ErrorNotice
+      notice={failure.notice}
+      busy={busy}
+      dismiss={() => setFailure(null)}
+      retry={data ? failure.retry : undefined}
+    />
+  );
+  const modeLabel = !data ? 'Connecting' : data.tmsConnected ? (data.mode === 'sandbox' ? 'TMS sandbox' : 'TMS live') : 'Demo';
 
   return (
     <>
       <header className="top">
-        <div className="wrap topinner">
-          <button type="button" className="brand" aria-label="Relay home" onClick={() => navigate(0)}>
-            <img src="/favicon.svg" alt="" width={30} height={30} />
-            Relay
-            <span className="brandTag">NDR Rescue</span>
-          </button>
-          <nav aria-label="Main">
-            {nav.map(([label, , , , Icon], i) => (
-              <button
-                type="button"
-                key={label}
-                className={i === page ? 'current' : ''}
-                onClick={() => navigate(i)}
-              >
-                <Icon size={16} />
-                {label}
-                {i === 0 && reviewCount > 0 && <span className="navBadge">{reviewCount}</span>}
-              </button>
-            ))}
-          </nav>
-          <div className="utility">
+        <button type="button" className="brand" aria-label="Relay home" onClick={() => navigate(0)}>
+          <img src="/favicon.svg" alt="" width={22} height={22} />
+          Relay
+        </button>
+        <nav aria-label="Main">
+          {nav.map(([label, , , Icon], i) => (
             <button
               type="button"
-              className={join('modePill', data?.tmsConnected && 'live')}
-              title="TMS connection & Evaluation API"
-              onClick={() => open('info')}
+              key={label}
+              className={i === page ? 'current' : ''}
+              aria-current={i === page ? 'page' : undefined}
+              onClick={() => navigate(i)}
             >
-              <span className="dot" />
-              {modeLabel}
+              <Icon size={15} />
+              {label}
+              {i === 0 && reviewCount > 0 && <span className="navBadge">{reviewCount}</span>}
+              {i === 3 && rulesDraft && <span className="navBadge">Unsaved</span>}
             </button>
-          </div>
+          ))}
+        </nav>
+        <div className="utility">
+          <span className={join('linkState', !link.ok && 'down')} role="status">
+            {busy ? (
+              <>
+                <LoaderCircle size={12} className="spin" /> Working
+              </>
+            ) : !link.ok ? (
+              'Offline, retrying'
+            ) : link.at ? (
+              `Updated ${timeIST(link.at)}`
+            ) : (
+              ''
+            )}
+          </span>
+          <button type="button" className="icon" aria-label="Session activity" title="Session activity" onClick={() => open('activity')}>
+            <History size={16} />
+          </button>
+          <button
+            type="button"
+            className={join('modePill', data?.tmsConnected && 'live')}
+            title="TMS connection"
+            onClick={() => open('info')}
+          >
+            <PlugZap size={14} />
+            {modeLabel}
+          </button>
         </div>
       </header>
 
-      <main className={join('wrap', mobile !== 'list' && page === 0 && 'focused')}>
+      <main className={join('wrap', page === 0 && 'inboxPage', mobile !== 'list' && page === 0 && 'focused')}>
         <div className="heading">
-          <div>
-            <h1>{nav[page][1]}</h1>
-            <div className="headingSub">{nav[page][3]}</div>
-          </div>
+          <h1>{nav[page][2]}</h1>
           {page === 0 && (
             <div className="actions">
               {!data?.tmsConnected ? (
                 <button type="button" className="outline" onClick={() => open('info')}>
-                  <PlugZap size={15} />
+                  <PlugZap size={14} />
                   Connect TMS
                 </button>
               ) : (
-                <button type="button" className="outline" disabled={busy} onClick={() => act(syncTms)}>
-                  <RefreshCw size={15} className={busy ? 'spin' : ''} />
+                <button
+                  type="button"
+                  className="outline"
+                  disabled={busy}
+                  onClick={() => void act(async () => void (await syncTms()))}
+                >
+                  <RefreshCw size={14} />
                   Sync NDRs
                 </button>
               )}
-              <button type="button" className="primary" disabled={!data} onClick={() => open('new')}>
-                <Plus size={15} />
+              <button type="button" className="primary" disabled={!data || busy} onClick={() => open('new')}>
+                <Plus size={14} />
                 New case
               </button>
             </div>
           )}
           {page === 1 && (
-            <div className="actions">
-              <button type="button" className="outline" onClick={() => act(refresh)}>
-                <RefreshCw size={15} className={busy ? 'spin' : ''} />
-                Refresh
-              </button>
-            </div>
+            <button
+              type="button"
+              className="outline"
+              disabled={busy}
+              onClick={() => void act(async () => void (await refresh()))}
+            >
+              <RefreshCw size={14} />
+              Refresh
+            </button>
           )}
         </div>
 
@@ -471,93 +575,131 @@ export default function Home() {
         {page === 4 ? (
           <WhyRelay onGoInbox={() => navigate(0)} onGoReplay={() => navigate(2)} />
         ) : !data ? (
-          <div className="loading">
-            {error ? (
+          failure ? (
+            <div className="empty contentbox">
+              <b>Relay could not open your workspace</b>
               <button
                 type="button"
-                className="outline"
+                className="primary"
                 onClick={() => {
-                  setError('');
+                  setFailure(null);
                   renew((n) => n + 1);
                 }}
               >
-                <RefreshCw />
+                <RefreshCw size={14} />
                 Retry connection
               </button>
-            ) : (
-              <>
-                <LoaderCircle className="spin" />
-                Opening Relay workspace…
-              </>
-            )}
-          </div>
+            </div>
+          ) : page === 0 ? (
+            <InboxSkeleton />
+          ) : (
+            <div className="contentbox padded">
+              <Skeleton rows={8} />
+            </div>
+          )
         ) : page === 0 ? (
           <>
-            <Stats items={data.cases} />
-            <div className={join('desk contentbox', mobile)}>
-              <Queue items={data.cases} s={s} pick={focus} filter={filter} setFilter={setFilter} />
+            <Stats items={cases} />
+            <Desk mobile={mobile}>
+              <Queue
+                items={cases}
+                total={data.total ?? cases.length}
+                selected={s}
+                pick={choosePick}
+                view={view}
+                setView={setView}
+                toggle={() => void operator('toggle')}
+                resolve={resolve}
+                help={() => open('keys')}
+                hint={flash}
+                reveal={() => setMobile('chat')}
+                order={order}
+              />
               {s ? (
                 <>
                   <Conversation
                     key={s.id}
                     s={s}
                     busy={busy}
+                    sending={Boolean(preview?.sending && preview.s.id === s.id)}
+                    slow={slow}
                     submit={submit}
-                    toggle={() => operator('toggle')}
+                    toggle={() => void operator('toggle')}
+                    resolve={() => void resolve()}
+                    reopen={() => void operator('reopen')}
                     back={() => setMobile('list')}
                     more={() => setMobile('detail')}
+                    draft={drafts.current[s.id] || ''}
+                    saveDraft={(t) => {
+                      drafts.current[s.id] = t;
+                    }}
+                    error={
+                      inReply && failure
+                        ? (retry) => (
+                            <ErrorNotice
+                              notice={failure.notice}
+                              busy={busy}
+                              dismiss={() => setFailure(null)}
+                              retry={retry}
+                            />
+                          )
+                        : undefined
+                    }
                   />
                   <Details
                     key={'info' + s.id}
                     s={s}
                     busy={busy}
                     close={() => setMobile('chat')}
-                    scan={() => operator('scan')}
-                    refreshTms={refreshShipment}
-                    triggerVoice={() => operator('voice')}
+                    scan={() => void operator('scan')}
+                    refreshTms={() => void refreshShipment()}
+                    triggerVoice={() => void operator('voice')}
                     createRegression={() => open('regression')}
                   />
                 </>
               ) : (
-                <div className="empty">Sync open NDRs from the TMS or create a case to start.</div>
+                <div className="empty">
+                  <b>Nothing to triage</b>
+                  Sync open NDRs from the TMS or start a new case.
+                </div>
               )}
-            </div>
+            </Desk>
           </>
         ) : page === 1 ? (
-          <Analytics items={data.cases} onExport={exportCsv} />
+          <Analytics items={cases} total={data.total ?? cases.length} busy={busy} onExport={() => void exportCsv()} />
         ) : page === 2 ? (
-          <Lab api={call} act={act} busy={busy} onToast={showToast} />
+          <Lab api={call} act={act} busy={busy} onToast={announce} />
         ) : (
           <Settings
             data={data.policies}
+            draft={rulesDraft}
+            setDraft={setRulesDraft}
             save={save}
             busy={busy}
-            extraBrands={Array.from(new Set(data.cases.map((c) => c.brand)))}
+            extraBrands={Array.from(new Set(cases.map((c) => c.brand)))}
           />
         )}
       </main>
 
       {modal === 'new' && (
-        <Modal
-          title={data?.tmsConnected ? 'Create NDR in TMS sandbox' : 'New demo case'}
-          close={close}
-        >
+        <Modal title={data?.tmsConnected ? 'New NDR in the TMS sandbox' : 'New demo case'} close={close}>
           {alert}
           <p>
             {data?.tmsConnected
-              ? 'Creates a real NDR via POST /v1/sandbox/ndr and starts the rescue conversation.'
-              : 'Starts a local case in this demo workspace. Connect a TMS key to write to the live sandbox.'}
+              ? 'Creates an NDR through POST /v1/sandbox/ndr and opens its conversation.'
+              : 'Starts a case in this demo workspace. Connect a TMS key to write to the live sandbox.'}
           </p>
           <Select label="Failure reason" value={reason} onChange={choose} options={reasons} />
           <div className="fieldgrid">
             <Select label="Language" value={lang} onChange={language} options={languages} />
-            <Select label="Brand" value={brand} onChange={company} options={brands} />
+            {!data?.tmsConnected && <Select label="Brand" value={brand} onChange={company} options={brands} />}
           </div>
           <div className="btns">
             <button type="button" className="outline" onClick={close}>
               Cancel
             </button>
-            <button type="button" className="primary" onClick={start} disabled={busy}>
+            <button type="button" className="primary" onClick={() => void start()} disabled={busy}>
+              {busy && <LoaderCircle className="spin" size={14} />}
               Start conversation
             </button>
           </div>
@@ -566,11 +708,29 @@ export default function Home() {
       {modal === 'regression' && s && (
         <RegressionModal s={s} close={close} submit={createReg} busy={busy} errorAlert={alert} />
       )}
+      {modal === 'keys' && <ShortcutHelp close={close} />}
+      {modal === 'activity' && (
+        <Modal title="Session activity" close={close}>
+          {activity.length ? (
+            <ol className="activity">
+              {activity.map((a, i) => (
+                <li key={activity.length - i}>
+                  <time>{timeIST(a.at)}</time>
+                  <span>{a.text}</span>
+                </li>
+              ))}
+            </ol>
+          ) : (
+            <p>Actions you take in this tab are listed here. Each case also keeps its own audit timeline.</p>
+          )}
+        </Modal>
+      )}
       {modal === 'info' && (
         <ApiInfo
           token={token.current}
           mode={data?.mode || 'demo'}
           tmsBaseUrl={data?.tmsBaseUrl || 'https://d2fx6o52qv8n2b.cloudfront.net'}
+          current={stored}
           close={close}
           reset={reset}
           onConnectTms={connectTms}
@@ -581,8 +741,13 @@ export default function Home() {
       )}
       {toast && (
         <div className="toast" role="status" aria-live="polite">
-          <CheckCircle2 />
-          {toast}
+          <CheckCircle2 size={15} />
+          {toast.text}
+          {toast.undo && (
+            <button type="button" onClick={toast.undo}>
+              Undo
+            </button>
+          )}
         </div>
       )}
     </>

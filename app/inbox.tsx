@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { ArrowUpDown, Search, SlidersHorizontal, X } from 'lucide-react';
 import {
   actions,
@@ -76,6 +76,7 @@ export function Queue({
   help,
   hint,
   reveal,
+  order,
 }: {
   items: Shipment[];
   total: number;
@@ -88,6 +89,7 @@ export function Queue({
   help: () => void;
   hint: (text: string) => void;
   reveal: () => void;
+  order: RefObject<string[]>;
 }) {
   const [query, setQuery] = useState('');
   const [filters, setFilters] = useState<Filters>(noFilters);
@@ -104,6 +106,9 @@ export function Queue({
   const ids = shown.map((s) => s.id);
   const index = selected ? ids.indexOf(selected.id) : -1;
   if (index >= 0) lastIndex.current = index;
+  useEffect(() => {
+    order.current = shown.map((s) => s.id);
+  }, [order, shown]);
 
   const applied = (Object.keys(filters) as (keyof Filters)[]).filter((k) => filters[k]);
   const allBrands = useMemo(

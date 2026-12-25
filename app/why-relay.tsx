@@ -2,7 +2,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   ShieldCheck,
-  EyeOff,
   Lock,
   RefreshCw,
   ArrowRight,
@@ -10,7 +9,6 @@ import {
   XCircle,
   FlaskConical,
   Inbox,
-  Activity,
   FileCheck2,
   Cpu,
   MessageSquare,
@@ -143,11 +141,10 @@ export function WhyRelay({
   const redactedDiff = masked !== sample;
 
   return (
-    <div className="whyStack">
+    <div className="stack">
       {/* Hero section */}
       <section className="contentbox heroCard">
         <div>
-          <div className="heroEyebrow">Relay Unique Selling Point</div>
           <h2>Every team uses AI to chat. Relay guarantees the carrier write.</h2>
           <p>
             Generic LLM bots hallucinate discounts, leak customer phone numbers into prompt logs,
@@ -198,26 +195,22 @@ export function WhyRelay({
 
       {/* Interactive Live PII & Guardrail Sandbox */}
       <section className="contentbox padded">
-        <div className="bar" style={{ flexWrap: 'wrap', gap: 10 }}>
+        <div className="bar">
           <div>
             <h3>Interactive Zero-Trust Guardrail Sandbox</h3>
-            <p className="cardLead" style={{ marginBottom: 0 }}>
+            <p className="cardLead">
               Runs the exact production <code>maskForLlm()</code>, <code>blocked()</code>,{' '}
               <code>stop()</code>, and address parser from <code>domain/intent.ts</code> live in
               your browser.
             </p>
           </div>
-          <span className="guardPill ok">
-            <EyeOff />
-            0 ms · Local Execution
-          </span>
         </div>
         <div className="presetRow">
           {presets.map(([label, text]) => (
             <button
               type="button"
               key={label}
-              className="presetChip"
+              className="outline"
               onClick={() => setSample(text)}
             >
               {label}
@@ -237,14 +230,14 @@ export function WhyRelay({
           </label>
           <div className="sandboxOut">
             <div className="bar">
-              <span style={{ fontSize: '0.78rem', fontWeight: 620, color: 'var(--fg-secondary)' }}>
+              <span>
                 What an optional LLM ever receives
               </span>
-              <span className={'guardPill ' + (redactedDiff ? 'ok' : '')}>
+              <span className={'tag ' + (redactedDiff ? 'rescued' : 'idle')}>
                 {redactedDiff ? 'PII Redacted' : 'No PII detected'}
               </span>
             </div>
-            <div className="maskedBox">{masked || '(empty message)'}</div>
+            <div className="maskedBox" aria-live="polite">{masked || '(empty message)'}</div>
             <div className="gateGrid">
               <div className={'gateItem ' + (isBlocked ? 'stop' : 'ok')}>
                 <span>No-Promise / OTP / Injection</span>
@@ -292,8 +285,8 @@ export function WhyRelay({
           {flowSteps.map(({ num, icon: Icon, title, desc }) => (
             <div className="flowStep" key={num}>
               <div className="flowStepHead">
-                <Icon size={18} />
                 <span className="flowNum">{num}</span>
+                <Icon size={15} />
               </div>
               <strong>{title}</strong>
               <p>{desc}</p>
@@ -309,23 +302,23 @@ export function WhyRelay({
           Side-by-side operational comparison across cost, legal safety, and legacy TMS failure
           modes.
         </p>
-        <div style={{ overflowX: 'auto' }}>
-          <table>
+        <div className="tableWrap">
+          <table className="textTable">
             <thead>
               <tr>
-                <th style={{ textAlign: 'left' }}>Evaluation dimension</th>
-                <th style={{ textAlign: 'left' }}>Generic LLM NDR bot</th>
-                <th style={{ textAlign: 'left' }}>Relay (Zero-Trust Deterministic AI)</th>
+                <th>Evaluation dimension</th>
+                <th>Generic LLM NDR bot</th>
+                <th>Relay (Zero-Trust Deterministic AI)</th>
               </tr>
             </thead>
             <tbody>
               {compareRows.map(([dim, generic, relay]) => (
                 <tr key={dim}>
-                  <td style={{ fontWeight: 600, color: 'var(--fg)' }}>{dim}</td>
-                  <td className="compareDim" style={{ textAlign: 'left' }}>
+                  <td>{dim}</td>
+                  <td className="compareDim">
                     {generic}
                   </td>
-                  <td className="compareRelay" style={{ textAlign: 'left' }}>
+                  <td className="compareRelay">
                     {relay}
                   </td>
                 </tr>
@@ -339,11 +332,8 @@ export function WhyRelay({
       <section className="contentbox padded">
         <div className="bar">
           <div>
-            <h3 style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
-              <Activity size={16} color="var(--accent)" />
-              Live instance telemetry
-            </h3>
-            <p className="cardLead" style={{ marginBottom: 0 }}>
+            <h3>Live instance telemetry</h3>
+            <p className="cardLead">
               Real-time PII-free snapshot from <code>GET /api/health</code> and{' '}
               <code>GET /api/metrics</code>.
             </p>
@@ -356,7 +346,7 @@ export function WhyRelay({
         <div className="telemetryGrid">
           <div className="teleCard">
             <span>Service mode</span>
-            <strong style={{ color: 'var(--accent)', textTransform: 'uppercase' }}>
+            <strong>
               {health?.mode || '—'}
             </strong>
           </div>

@@ -178,7 +178,7 @@ export class TmsClient {
         if (res.status === 429) {
           const retryHeader = Number(res.headers.get('retry-after') || '0');
           const backoff = retryHeader > 0 ? Math.min(retryHeader * 1000, 20000) : Math.min(1000 << attempt, 10000);
-          this.onEvent?.('TMS rate limited (429)', `Retry ${attempt + 1}/${retries} in ${Math.round(backoff / 1000)}s`);
+          this.onEvent?.('TMS rate limited (429)', attempt < retries ? `Retry ${attempt + 1}/${retries} in ${Math.round(backoff / 1000)}s` : 'No retries left');
           if (attempt < retries) {
             await this.sleep(backoff);
             continue;
@@ -188,7 +188,7 @@ export class TmsClient {
 
         if (res.status >= 500) {
           const backoff = (200 << attempt) + Math.floor(Math.random() * 150);
-          this.onEvent?.(`TMS error (${res.status})`, `Retry ${attempt + 1}/${retries}`);
+          this.onEvent?.(`TMS error (${res.status})`, attempt < retries ? `Retry ${attempt + 1}/${retries}` : 'No automatic resend');
           if (attempt < retries) {
             await this.sleep(backoff);
             continue;
