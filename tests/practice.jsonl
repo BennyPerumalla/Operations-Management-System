@@ -1,0 +1,7 @@
+{"lang":"English","city":"Delhi","reason":"Unreachable","at":"2026-12-21T12:00:00+05:30","customer":["Tomorrow morning","Evening instead","Yes, confirm"],"expect":{"kind":"Reschedule","day":"2026-12-22","slot":"Evening (5–8 pm)","lang":"English"}}
+{"lang":"Hinglish","city":"Pune","reason":"Unreachable","at":"2026-12-21T12:00:00+05:30","customer":["Kal shaam","STOP","haan"],"expect":{"kind":"None","status":"Stopped"}}
+{"lang":"हिन्दी","city":"Delhi","reason":"Wrong address","at":"2026-12-21T12:00:00+05:30","customer":["12 पार्क गली, 110001","हाँ"],"expect":{"kind":"Address","pin":"110001","lang":"हिन्दी"}}
+{"lang":"தமிழ்","city":"Chennai","reason":"Missing landmark","at":"2026-12-21T12:00:00+05:30","customer":["கோவில் அருகில்","ஆம்"],"expect":{"kind":"Landmark","lang":"தமிழ்"}}
+{"lang":"English","city":"Mumbai","reason":"COD issue","at":"2026-12-21T12:00:00+05:30","customer":["switch to prepaid","yes"],"expect":{"kind":"Prepaid"}}
+{"lang":"Hinglish","city":"Mumbai","reason":"Refused","at":"2026-12-21T12:00:00+05:30","customer":["Wapas bhejo","haan"],"expect":{"kind":"Return","status":"Returned"}}
+{"lang":"English","city":"Bengaluru","reason":"Not ordered","at":"2026-12-21T12:00:00+05:30","customer":["I did not order this","No"],"expect":{"kind":"None"}}
